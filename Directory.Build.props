@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <TieredPGO>true</TieredPGO>
+    <CopyRetryCount>5</CopyRetryCount>
+    <CopyRetryDelayMilliseconds>200</CopyRetryDelayMilliseconds>
+    <Deterministic>true</Deterministic>
+  </PropertyGroup>
+</Project>
