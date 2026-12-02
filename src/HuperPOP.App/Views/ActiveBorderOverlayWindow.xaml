@@ -1,0 +1,23 @@
+<Window x:Class="HuperPOP.App.Views.ActiveBorderOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="HuperPOP Active Border"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        ResizeMode="NoResize"
+        ShowInTaskbar="False"
+        Topmost="True"
+        IsHitTestVisible="False"
+        Background="Transparent">
+    <Border x:Name="GradientBorder"
+            BorderThickness="2.2"
+            CornerRadius="9"
+            Margin="1">
+        <Border.BorderBrush>
+            <LinearGradientBrush x:Name="BorderBrushGrad" StartPoint="0,0" EndPoint="1,1">
+                <GradientStop x:Name="StopA" Color="#FF60CDFF" Offset="0.0" />
+                <GradientStop x:Name="StopB" Color="#FFA78BFA" Offset="1.0" />
+            </LinearGradientBrush>
+        </Border.BorderBrush>
+    </Border>
+</Window>

@@ -6,6 +6,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>HuperPOP</AssemblyName>
     <RootNamespace>HuperPOP.App</RootNamespace>
+    <StartupObject>HuperPOP.App.Program</StartupObject>
     <RollForward>LatestMajor</RollForward>
   </PropertyGroup>
   <ItemGroup>

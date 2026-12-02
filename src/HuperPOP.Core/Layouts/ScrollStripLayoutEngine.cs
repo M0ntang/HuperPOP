@@ -182,4 +182,41 @@ public static class ScrollStripLayoutEngine
 
         return result;
     }
+
+    public static IReadOnlyList<(nint Hwnd, RectPx StripRect)> ComputeUnclampedStripRects(
+        WorkspaceState ws,
+        RectPx viewport,
+        HuperConfig config)
+    {
+        var result = new List<(nint, RectPx)>();
+        var widths = ComputeAllColumnWidthsPx(ws.Columns, viewport, config);
+        int stripX = 0;
+
+        for (int c = 0; c < ws.Columns.Count; c++)
+        {
+            var col = ws.Columns[c];
+            int colW = widths[c];
+            var activeHandles = col.WindowHandles
+                .Where(h => ws.Windows.TryGetValue(h, out var w) && w.Mode == WindowMode.Tiled)
+                .ToList();
+
+            if (activeHandles.Count > 0)
+            {
+                int totalGapY = config.GapsIn * (activeHandles.Count - 1);
+                int baseH = Math.Max(120, (viewport.Height - totalGapY) / activeHandles.Count);
+                int curY = viewport.Y;
+
+                for (int r = 0; r < activeHandles.Count; r++)
+                {
+                    int h = (r == activeHandles.Count - 1) ? Math.Max(120, viewport.Bottom - curY) : baseH;
+                    result.Add((activeHandles[r], new RectPx(viewport.X + stripX, curY, colW, h)));
+                    curY += h + config.GapsIn;
+                }
+            }
+
+            stripX += colW + config.GapsIn;
+        }
+
+        return result;
+    }
 }
