@@ -9,14 +9,16 @@ public enum WindowLifecycleEventKind
     ForegroundChanged,
     Minimized,
     Restored,
+    MoveSizeStarted,
     MoveSizeEnded,
+    LocationChanged,
     TitleChanged
 }
 
 public sealed record WindowLifecycleEvent(WindowLifecycleEventKind Kind, nint Hwnd);
 
 /// <summary>
-/// Tracks top-level Win32 window lifecycle events via SetWinEventHook.
+/// Tracks top-level Win32 window lifecycle and live resize events via SetWinEventHook.
 /// Keeps hook delegates pinned in instance fields so GC never collects them.
 /// </summary>
 public sealed class WinEventTracker : IDisposable
@@ -41,7 +43,7 @@ public sealed class WinEventTracker : IDisposable
 
         uint flags = Win32Constants.WINEVENT_OUTOFCONTEXT | Win32Constants.WINEVENT_SKIPOWNPROCESS;
         AddHook(Win32Constants.EVENT_SYSTEM_FOREGROUND, Win32Constants.EVENT_SYSTEM_FOREGROUND, flags);
-        AddHook(Win32Constants.EVENT_SYSTEM_MOVESIZEEND, Win32Constants.EVENT_SYSTEM_MOVESIZEEND, flags);
+        AddHook(Win32Constants.EVENT_SYSTEM_MOVESIZESTART, Win32Constants.EVENT_SYSTEM_MOVESIZEEND, flags);
         AddHook(Win32Constants.EVENT_SYSTEM_MINIMIZESTART, Win32Constants.EVENT_SYSTEM_MINIMIZEEND, flags);
         AddHook(Win32Constants.EVENT_OBJECT_DESTROY, Win32Constants.EVENT_OBJECT_NAMECHANGE, flags);
         AddHook(Win32Constants.EVENT_OBJECT_CLOAKED, Win32Constants.EVENT_OBJECT_UNCLOAKED, flags);
@@ -65,7 +67,7 @@ public sealed class WinEventTracker : IDisposable
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (hwnd == 0 || idObject != 0 || idChild != 0) // OBJID_WINDOW == 0
+        if (hwnd == 0 || idObject != 0 || idChild != 0)
         {
             return;
         }
@@ -77,7 +79,9 @@ public sealed class WinEventTracker : IDisposable
             Win32Constants.EVENT_SYSTEM_FOREGROUND => WindowLifecycleEventKind.ForegroundChanged,
             Win32Constants.EVENT_SYSTEM_MINIMIZESTART => WindowLifecycleEventKind.Minimized,
             Win32Constants.EVENT_SYSTEM_MINIMIZEEND => WindowLifecycleEventKind.Restored,
+            Win32Constants.EVENT_SYSTEM_MOVESIZESTART => WindowLifecycleEventKind.MoveSizeStarted,
             Win32Constants.EVENT_SYSTEM_MOVESIZEEND => WindowLifecycleEventKind.MoveSizeEnded,
+            Win32Constants.EVENT_OBJECT_LOCATIONCHANGE => WindowLifecycleEventKind.LocationChanged,
             Win32Constants.EVENT_OBJECT_NAMECHANGE => WindowLifecycleEventKind.TitleChanged,
             _ => null
         };

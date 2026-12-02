@@ -12,13 +12,17 @@ public sealed class HuperConfigTests
     {
         var config = new HuperConfig();
 
-        Assert.Equal(2, config.ConfigVersion);
+        Assert.Equal(3, config.ConfigVersion);
         Assert.Equal(0, config.GapsIn);
         Assert.Equal(0, config.GapsOut);
+        Assert.Equal(360, config.WheelScrollStepPx);
+        Assert.Equal(220.0, config.ScrollSpringStiffness);
+        Assert.Equal(29.6, config.ScrollSpringDamping);
         Assert.Equal(0.5, config.DefaultColumnWidthFraction);
         Assert.Equal(9, config.WorkspaceCount);
         Assert.Equal(AnimationMode.Spring, config.AnimationMode);
         Assert.True(config.EnableActiveWindowBorder);
+        Assert.True(config.EnableFocusFollowsMouse);
         Assert.NotNull(config.FloatingApps);
     }
 

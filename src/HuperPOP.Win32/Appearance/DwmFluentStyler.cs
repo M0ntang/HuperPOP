@@ -87,6 +87,17 @@ public static class DwmFluentStyler
     public static void ResetWindowBorderColor(nint hwnd) =>
         SetWindowBorderColor(hwnd, Win32Constants.DWMWA_COLOR_DEFAULT);
 
+    public static void SetWindowCornerPreference(nint hwnd, uint cornerPreference)
+    {
+        if (hwnd != 0 && User32.IsWindow(hwnd))
+        {
+            DwmApi.DwmSetWindowAttribute(hwnd, Win32Constants.DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPreference, sizeof(uint));
+        }
+    }
+
+    public static void ResetWindowCornerPreference(nint hwnd) =>
+        SetWindowCornerPreference(hwnd, Win32Constants.DWMWCP_DEFAULT);
+
     public static uint ToColorRef(Color c) =>
         (uint)(c.R | (c.G << 8) | (c.B << 16));
 

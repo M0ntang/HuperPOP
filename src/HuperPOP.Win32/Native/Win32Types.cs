@@ -131,7 +131,12 @@ public static class Win32Constants
     public const uint WM_MBUTTONUP = 0x0208;
     public const uint WM_MOUSEMOVE = 0x0200;
     public const uint WM_MOUSEWHEEL = 0x020A;
+    public const uint WM_XBUTTONDOWN = 0x020B;
+    public const uint WM_XBUTTONUP = 0x020C;
     public const uint WM_MOUSEHWHEEL = 0x020E;
+
+    public const ushort XBUTTON1 = 1;
+    public const ushort XBUTTON2 = 2;
 
     public const uint LLKHF_INJECTED = 0x10;
     public const uint KEYEVENTF_KEYUP = 0x0002;
@@ -180,6 +185,8 @@ public static class Win32Constants
     public const uint DWMWA_COLOR_DEFAULT = 0xFFFFFFFF;
     public const uint DWMWA_COLOR_NONE = 0xFFFFFFFE;
 
+    public const uint DWMWCP_DEFAULT = 0;
+    public const uint DWMWCP_DONOTROUND = 1;
     public const uint DWMWCP_ROUND = 2;
     public const uint DWMSBT_TRANSIENTWINDOW = 3; // Acrylic
 
@@ -189,12 +196,14 @@ public static class Win32Constants
     public const uint DWM_TNP_SOURCECLIENTAREAONLY = 0x00000010;
 
     public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+    public const uint EVENT_SYSTEM_MOVESIZESTART = 0x000A;
     public const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
     public const uint EVENT_SYSTEM_MINIMIZESTART = 0x0016;
     public const uint EVENT_SYSTEM_MINIMIZEEND = 0x0017;
     public const uint EVENT_OBJECT_DESTROY = 0x8001;
     public const uint EVENT_OBJECT_SHOW = 0x8002;
     public const uint EVENT_OBJECT_HIDE = 0x8003;
+    public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
     public const uint EVENT_OBJECT_NAMECHANGE = 0x800C;
     public const uint EVENT_OBJECT_CLOAKED = 0x8017;
     public const uint EVENT_OBJECT_UNCLOAKED = 0x8018;

@@ -33,16 +33,19 @@ public sealed record WindowRule(
 /// </summary>
 public sealed record HuperConfig
 {
-    public int ConfigVersion { get; init; } = 2;
+    public int ConfigVersion { get; init; } = 3;
     public int GapsIn { get; init; } = 0;
     public int GapsOut { get; init; } = 0;
     public double DefaultColumnWidthFraction { get; init; } = 0.5;
     public double[] WidthPresets { get; init; } = [0.333333, 0.5, 0.666667, 1.0];
-    public int WheelScrollStepPx { get; init; } = 480;
+    public int WheelScrollStepPx { get; init; } = 360;
     public double SpringStiffness { get; init; } = 450.0;
     public double SpringDamping { get; init; } = 44.0;
+    public double ScrollSpringStiffness { get; init; } = 220.0;
+    public double ScrollSpringDamping { get; init; } = 29.6;
     public AnimationMode AnimationMode { get; init; } = AnimationMode.Spring;
     public bool EnableActiveWindowBorder { get; init; } = true;
+    public bool EnableFocusFollowsMouse { get; init; } = true;
     public bool UseSystemAccentColor { get; init; } = true;
     public string CustomAccentHex { get; init; } = "#60CDFF";
     public int WorkspaceCount { get; init; } = 9;

@@ -47,6 +47,11 @@ public partial class App : Application
         _engine.ToggleMenuRequested += () => Dispatcher.BeginInvoke(ToggleMenu);
         _engine.ExitRequested += () => Dispatcher.BeginInvoke(GracefulShutdown);
 
+        _engine.SetOverlayVisibilityProbe(() =>
+            (_launcherWindow?.IsVisible == true) ||
+            (_overviewWindow?.IsVisible == true) ||
+            (_controlMenuWindow?.IsVisible == true));
+
         if (string.IsNullOrWhiteSpace(_options.SandboxPrefix))
         {
             _trayMenu = BuildTrayContextMenu();

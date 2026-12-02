@@ -113,6 +113,12 @@ public sealed class WindowRescueGuard
             }
 
             DwmFluentStyler.ResetWindowBorderColor(hwnd);
+            DwmFluentStyler.ResetWindowCornerPreference(hwnd);
+            User32.SetWindowPos(
+                hwnd,
+                -2, // HWND_NOTOPMOST
+                0, 0, 0, 0,
+                Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER);
 
             if (!User32.GetWindowRect(hwnd, out RECT wr))
             {

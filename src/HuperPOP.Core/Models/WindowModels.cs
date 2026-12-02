@@ -7,7 +7,8 @@ public enum WorkspaceLayoutKind
     ScrollStrip,
     InfiniteCanvas2D,
     Dwindle,
-    Monocle
+    Monocle,
+    Grid2x2
 }
 
 public enum WindowMode
@@ -72,6 +73,7 @@ public sealed class WorkspaceState
     public int Id { get; }
     public string Name { get; set; }
     public WorkspaceLayoutKind LayoutKind { get; set; } = WorkspaceLayoutKind.ScrollStrip;
+    public int VisibleColumnCount { get; set; } = 2;
     public List<StripColumn> Columns { get; } = [];
     public Dictionary<nint, ManagedWindow> Windows { get; } = [];
     public double ScrollX { get; set; }
@@ -92,7 +94,8 @@ public sealed record WindowPlacementCommand(
     RectPx VisibleRect,
     FrameInsets Insets,
     PlacementKind Kind,
-    bool IsFocused)
+    bool IsFocused,
+    WindowMode Mode = WindowMode.Tiled)
 {
     public RectPx SetWindowPosRect => Kind == PlacementKind.ParkedOffScreen
         ? VisibleRect

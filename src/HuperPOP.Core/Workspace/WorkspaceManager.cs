@@ -15,6 +15,8 @@ public sealed class WorkspaceManager
     private readonly Dictionary<int, WorkspaceState> _workspaces = [];
     private readonly Dictionary<nint, int> _hwndToWorkspace = [];
     private readonly Dictionary<nint, ManagedWindow> _scratchpad = [];
+    private readonly List<int> _history = [1];
+    private int _historyCursor;
 
     public HuperConfig Config { get; private set; }
     public RectPx WorkArea { get; private set; }
@@ -105,7 +107,8 @@ public sealed class WorkspaceManager
 
         if (mode == WindowMode.Tiled)
         {
-            InsertColumnRightOfFocused(ws, hwnd, Config.DefaultColumnWidthFraction);
+            double colFrac = GetDefaultFractionForWorkspace(ws);
+            InsertColumnRightOfFocused(ws, hwnd, colFrac);
         }
 
         ws.FocusedHwnd = hwnd;
@@ -155,7 +158,7 @@ public sealed class WorkspaceManager
         return true;
     }
 
-    public void SetFocus(nint hwnd)
+    public void SetFocus(nint hwnd, bool ensureScroll = true)
     {
         if (_scratchpad.ContainsKey(hwnd))
         {
@@ -170,12 +173,15 @@ public sealed class WorkspaceManager
 
         if (wsId != ActiveWorkspaceId && (!_workspaces[wsId].Windows.TryGetValue(hwnd, out var pinned) || !pinned.IsPinned))
         {
-            ActiveWorkspaceId = wsId;
+            SwitchWorkspace(wsId);
         }
 
         var ws = _workspaces[wsId];
         ws.FocusedHwnd = hwnd;
-        EnsureFocusedVisibleInStrip(ws);
+        if (ensureScroll)
+        {
+            EnsureFocusedVisibleInStrip(ws);
+        }
     }
 
     public void SwitchWorkspace(int workspaceId)
@@ -186,11 +192,46 @@ public sealed class WorkspaceManager
             return;
         }
 
+        if (_historyCursor < _history.Count - 1)
+        {
+            _history.RemoveRange(_historyCursor + 1, _history.Count - _historyCursor - 1);
+        }
+        _history.Add(clamped);
+        if (_history.Count > 64)
+        {
+            _history.RemoveAt(0);
+        }
+        _historyCursor = _history.Count - 1;
+
         ActiveWorkspaceId = clamped;
         IsScratchpadOpen = false;
     }
 
-    public void MoveFocusedToWorkspace(int workspaceId)
+    public bool SwitchWorkspaceHistoryBack()
+    {
+        if (_historyCursor <= 0)
+        {
+            return false;
+        }
+        _historyCursor--;
+        ActiveWorkspaceId = _history[_historyCursor];
+        IsScratchpadOpen = false;
+        return true;
+    }
+
+    public bool SwitchWorkspaceHistoryForward()
+    {
+        if (_historyCursor >= _history.Count - 1)
+        {
+            return false;
+        }
+        _historyCursor++;
+        ActiveWorkspaceId = _history[_historyCursor];
+        IsScratchpadOpen = false;
+        return true;
+    }
+
+    public void MoveFocusedToWorkspace(int workspaceId, bool follow = true)
     {
         int targetId = Math.Clamp(workspaceId, 1, Config.WorkspaceCount);
         if (GetFocusedHwnd() is not nint hwnd || !_hwndToWorkspace.TryGetValue(hwnd, out int sourceId) || sourceId == targetId)
@@ -215,10 +256,15 @@ public sealed class WorkspaceManager
         _hwndToWorkspace[hwnd] = targetId;
         if (win.Mode == WindowMode.Tiled)
         {
-            InsertColumnRightOfFocused(target, hwnd, Config.DefaultColumnWidthFraction);
+            InsertColumnRightOfFocused(target, hwnd, GetDefaultFractionForWorkspace(target));
         }
         target.FocusedHwnd = hwnd;
         EnsureFocusedVisibleInStrip(target);
+
+        if (follow)
+        {
+            SwitchWorkspace(targetId);
+        }
     }
 
     public void ToggleScratchpad() => IsScratchpadOpen = !IsScratchpadOpen;
@@ -261,6 +307,13 @@ public sealed class WorkspaceManager
             return;
         }
 
+        if (ws.LayoutKind == WorkspaceLayoutKind.Grid2x2)
+        {
+            double max = Grid2x2LayoutEngine.ComputeMaxScrollX(ws, GetUsableViewport(), Config);
+            ws.TargetScrollX = Math.Clamp(ws.TargetScrollX + deltaX, 0.0, max);
+            return;
+        }
+
         ws.TargetScrollX = ScrollStripLayoutEngine.ClampScrollX(
             ws.TargetScrollX + deltaX,
             ws,
@@ -274,6 +327,13 @@ public sealed class WorkspaceManager
         if (ws.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D)
         {
             ws.TargetScrollX = targetX;
+            return;
+        }
+
+        if (ws.LayoutKind == WorkspaceLayoutKind.Grid2x2)
+        {
+            double max = Grid2x2LayoutEngine.ComputeMaxScrollX(ws, GetUsableViewport(), Config);
+            ws.TargetScrollX = Math.Clamp(targetX, 0.0, max);
             return;
         }
 
@@ -424,6 +484,73 @@ public sealed class WorkspaceManager
             ws.Columns[colIdx].WidthFraction = Math.Clamp(ws.Columns[colIdx].WidthFraction + deltaFraction, 0.2, 1.0);
             ClampWorkspaceScroll(ws);
         }
+    }
+
+    public void ResizePairedColumnWidth(nint hwnd, double newWidthFraction, bool draggedLeftEdge)
+    {
+        if (!_hwndToWorkspace.TryGetValue(hwnd, out int wsId))
+        {
+            return;
+        }
+        var ws = _workspaces[wsId];
+        var activeCols = ScrollStripLayoutEngine.GetActiveColumns(ws);
+        if (activeCols.Count >= 2 && TryFindActiveColumnIndex(activeCols, hwnd, out int activeIdx))
+        {
+            int neighborIdx;
+            if (draggedLeftEdge && activeIdx > 0)
+            {
+                neighborIdx = activeIdx - 1;
+            }
+            else if (!draggedLeftEdge && activeIdx + 1 < activeCols.Count)
+            {
+                neighborIdx = activeIdx + 1;
+            }
+            else
+            {
+                neighborIdx = activeIdx > 0 ? activeIdx - 1 : activeIdx + 1;
+            }
+
+            var col = activeCols[activeIdx].Column;
+            var neighbor = activeCols[neighborIdx].Column;
+            double pairSum = Math.Clamp(col.WidthFraction + neighbor.WidthFraction, 0.35, 1.85);
+            double clamped = Math.Clamp(newWidthFraction, 0.15, pairSum - 0.15);
+            col.WidthFraction = clamped;
+            neighbor.WidthFraction = pairSum - clamped;
+            ClampWorkspaceScroll(ws);
+        }
+        else if (TryFindColumnIndex(ws, hwnd, out int colIdx, out _))
+        {
+            ws.Columns[colIdx].WidthFraction = Math.Clamp(newWidthFraction, 0.2, 1.0);
+            ClampWorkspaceScroll(ws);
+        }
+    }
+
+    public void ApplyColumnPreset(int preset)
+    {
+        var ws = ActiveWorkspace;
+        if (preset == 4)
+        {
+            ws.LayoutKind = WorkspaceLayoutKind.Grid2x2;
+            ws.VisibleColumnCount = 2;
+            ws.TargetScrollX = 0;
+            return;
+        }
+
+        int count = Math.Clamp(preset, 1, 3);
+        ws.LayoutKind = WorkspaceLayoutKind.ScrollStrip;
+        ws.VisibleColumnCount = count;
+        double frac = count switch
+        {
+            1 => 1.0,
+            3 => 1.0 / 3.0,
+            _ => 0.5
+        };
+
+        foreach (var col in ws.Columns)
+        {
+            col.WidthFraction = frac;
+        }
+        EnsureFocusedVisibleInStrip(ws);
     }
 
     public void CenterFocusedColumn()
@@ -618,6 +745,7 @@ public sealed class WorkspaceManager
                     WorkspaceLayoutKind.InfiniteCanvas2D => InfiniteCanvasLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, Config),
                     WorkspaceLayoutKind.Dwindle => DwindleLayoutEngine.ComputeDwindlePlacements(ws, viewport, Config),
                     WorkspaceLayoutKind.Monocle => DwindleLayoutEngine.ComputeMonoclePlacements(ws, viewport),
+                    WorkspaceLayoutKind.Grid2x2 => Grid2x2LayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, Config),
                     _ => ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, Config)
                 };
                 foreach (var p in tiled)
@@ -636,13 +764,13 @@ public sealed class WorkspaceManager
                 {
                     if (win.Mode == WindowMode.Fullscreen)
                     {
-                        list.Add(new WindowPlacementCommand(win.Hwnd, MonitorBounds, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, MonitorBounds, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd, WindowMode.Fullscreen));
                     }
                     else if (win.Mode == WindowMode.Floating)
                     {
                         var r = win.FloatingRect ?? ComputeCenteredFloatingRect(viewport);
                         win.LastVisibleRect = r;
-                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd, WindowMode.Floating));
                     }
                 }
             }
@@ -653,12 +781,12 @@ public sealed class WorkspaceManager
                     if (win.IsPinned)
                     {
                         var r = win.FloatingRect ?? win.LastVisibleRect ?? ComputeCenteredFloatingRect(viewport);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, active.FocusedHwnd == win.Hwnd));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, active.FocusedHwnd == win.Hwnd, WindowMode.Floating));
                     }
                     else
                     {
                         var park = ViewportCalculator.ComputeParkRect(WorkArea, MonitorBounds, win.LastVisibleRect ?? win.FloatingRect);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, park, win.FrameInsets, PlacementKind.ParkedOffScreen, false));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, park, win.FrameInsets, PlacementKind.ParkedOffScreen, false, win.Mode));
                     }
                 }
             }
@@ -670,12 +798,12 @@ public sealed class WorkspaceManager
             {
                 var r = sp.FloatingRect ?? ComputeCenteredFloatingRect(viewport, 0.72, 0.72);
                 sp.LastVisibleRect = r;
-                list.Add(new WindowPlacementCommand(sp.Hwnd, r, sp.FrameInsets, PlacementKind.Visible, FocusedScratchpadHwnd == sp.Hwnd));
+                list.Add(new WindowPlacementCommand(sp.Hwnd, r, sp.FrameInsets, PlacementKind.Visible, FocusedScratchpadHwnd == sp.Hwnd, WindowMode.Scratchpad));
             }
             else
             {
                 var park = ViewportCalculator.ComputeParkRect(WorkArea, MonitorBounds, sp.LastVisibleRect ?? sp.FloatingRect);
-                list.Add(new WindowPlacementCommand(sp.Hwnd, park, sp.FrameInsets, PlacementKind.ParkedOffScreen, false));
+                list.Add(new WindowPlacementCommand(sp.Hwnd, park, sp.FrameInsets, PlacementKind.ParkedOffScreen, false, WindowMode.Scratchpad));
             }
         }
 
@@ -708,11 +836,40 @@ public sealed class WorkspaceManager
         }
     }
 
+    private double GetDefaultFractionForWorkspace(WorkspaceState ws) => ws.VisibleColumnCount switch
+    {
+        1 => 1.0,
+        3 => 1.0 / 3.0,
+        _ => Config.DefaultColumnWidthFraction
+    };
+
+    private static bool TryFindActiveColumnIndex(
+        IReadOnlyList<ScrollStripLayoutEngine.ActiveStripColumn> activeCols,
+        nint hwnd,
+        out int activeIdx)
+    {
+        for (int i = 0; i < activeCols.Count; i++)
+        {
+            if (activeCols[i].TiledHandles.Contains(hwnd))
+            {
+                activeIdx = i;
+                return true;
+            }
+        }
+        activeIdx = -1;
+        return false;
+    }
+
     private void ClampWorkspaceScroll(WorkspaceState ws)
     {
         if (ws.LayoutKind == WorkspaceLayoutKind.ScrollStrip)
         {
             ws.TargetScrollX = ScrollStripLayoutEngine.ClampScrollX(ws.TargetScrollX, ws, GetUsableViewport(), Config);
+        }
+        else if (ws.LayoutKind == WorkspaceLayoutKind.Grid2x2)
+        {
+            double max = Grid2x2LayoutEngine.ComputeMaxScrollX(ws, GetUsableViewport(), Config);
+            ws.TargetScrollX = Math.Clamp(ws.TargetScrollX, 0.0, max);
         }
     }
 

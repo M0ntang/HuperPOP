@@ -176,6 +176,59 @@ public sealed class LiveSandboxE2ETests
             Assert.Equal(mon.WorkArea.X, rGamma.X);
             Assert.Equal(mon.WorkArea.Right, rDelta.Right);
 
+            // 6b. Column preset 3 (three equal 1/3 columns with 0px gap)
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch columns 3");
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
+            int approxThird = mon.WorkArea.Width / 3;
+            var rAlpha3 = await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && Math.Abs(r.Width - approxThird) <= 2);
+            var rBeta3 = await WaitForRectAsync(hwndBeta, r => r.X == rAlpha3.Right && Math.Abs(r.Width - approxThird) <= 2);
+            var rGamma3 = await WaitForRectAsync(hwndGamma, r => r.X == rBeta3.Right && r.Right == mon.WorkArea.Right);
+            Assert.Equal(0, rBeta3.X - rAlpha3.Right);
+            Assert.Equal(0, rGamma3.X - rBeta3.Right);
+            Assert.Equal(mon.WorkArea.Right, rGamma3.Right);
+
+            // 6c. Column preset 4 -> 2x2 grid (4 equal rectangles, 0px horizontal & vertical gap)
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch columns 4");
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
+            var rAlphaGrid = await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && r.Y == mon.WorkArea.Y && r.Height <= (mon.WorkArea.Height / 2) + 2);
+            var rBetaGrid = await WaitForRectAsync(hwndBeta, r => r.X == mon.WorkArea.X && r.Y == rAlphaGrid.Bottom && r.Bottom == mon.WorkArea.Bottom);
+            var rGammaGrid = await WaitForRectAsync(hwndGamma, r => r.X == rAlphaGrid.Right && r.Y == mon.WorkArea.Y && r.Right == mon.WorkArea.Right);
+            var rDeltaGrid = await WaitForRectAsync(hwndDelta, r => r.X == rBetaGrid.Right && r.Y == rGammaGrid.Bottom && r.Right == mon.WorkArea.Right && r.Bottom == mon.WorkArea.Bottom);
+            Assert.Equal(rAlphaGrid.Width, rBetaGrid.Width);
+            Assert.Equal(mon.WorkArea.Height, rAlphaGrid.Height + rBetaGrid.Height);
+            Assert.Equal(mon.WorkArea.Width, rAlphaGrid.Width + rGammaGrid.Width);
+            Assert.Equal(rGammaGrid.Right, rDeltaGrid.Right);
+
+            // 6d. Restore 2 columns + live paired resize on Alpha -> Beta shrinks simultaneously with 0px gap
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch columns 2");
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
+            await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && r.Width == mon.WorkArea.Width / 2);
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch pairresize 0.65");
+            int expectedPairAlphaW = (int)Math.Round(mon.WorkArea.Width * 0.65);
+            var rAlphaPair = await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && Math.Abs(r.Width - expectedPairAlphaW) <= 4);
+            var rBetaPair = await WaitForRectAsync(hwndBeta, r => r.X == rAlphaPair.Right && r.Right == mon.WorkArea.Right);
+            Assert.Equal(0, rBetaPair.X - rAlphaPair.Right);
+            Assert.Equal(mon.WorkArea.Right, rBetaPair.Right);
+
+            // 6e. Follow-on-move (movetoworkspace 3) + MRU workspace history navigation (historyback / historyforward)
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch movetoworkspace 3");
+            Assert.Equal(3, await QueryActiveWorkspaceIdAsync(pipeName));
+            await WaitForRectAsync(host.Hwnds[0], r => r == mon.WorkArea);
+
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch historyback");
+            Assert.Equal(1, await QueryActiveWorkspaceIdAsync(pipeName));
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch historyforward");
+            Assert.Equal(3, await QueryActiveWorkspaceIdAsync(pipeName));
+
+            // Move Alpha back to workspace 1 at 50% width before parking check in step 7
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch movetoworkspace 1");
+            Assert.Equal(1, await QueryActiveWorkspaceIdAsync(pipeName));
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
+            await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2);
+
             // 7. Switch workspace -> park preserving size, exit -> rescue back to WorkArea
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 2");
             var rAlphaParked = await WaitForRectAsync(host.Hwnds[0], r => r.Y > mon.Bounds.Bottom);
@@ -237,6 +290,13 @@ public sealed class LiveSandboxE2ETests
             await Task.Delay(40);
         }
         return null;
+    }
+
+    private static async Task<int> QueryActiveWorkspaceIdAsync(string pipeName)
+    {
+        string json = await NamedPipeIpcClient.SendCommandAsync(pipeName, "status");
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("activeWorkspaceId").GetInt32();
     }
 
     private static async Task<string> SendWithRetryAsync(string pipeName, string cmd)

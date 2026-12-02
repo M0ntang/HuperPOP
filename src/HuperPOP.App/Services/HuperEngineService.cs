@@ -54,6 +54,11 @@ public sealed partial class HuperEngineService : IDisposable
     private RectPx _dragStartRect;
     private int _dragAccumX;
     private int _dragAccumY;
+    private nint _nativeResizeHwnd;
+    private RectPx _nativeResizeStartRect;
+    private int _nativeResizeLastWidth;
+    private volatile bool _applyingNativeNeighborResize;
+    private Func<bool>? _isOverlayVisible;
     private FluentThemeColors _theme;
     private string? _conflictingWm;
 
@@ -132,14 +137,18 @@ public sealed partial class HuperEngineService : IDisposable
 
     public void DispatchCommand(InputCommand cmd) => OnInputCommand(cmd);
 
+    public void SetOverlayVisibilityProbe(Func<bool> probe) => _isOverlayVisible = probe;
+
     public void FocusAndRevealWindow(nint hwnd)
     {
+        bool isFloating = false;
         lock (_sync)
         {
             _workspace.SetFocus(hwnd);
+            isFloating = _workspace.FindWindow(hwnd)?.Mode is WindowMode.Floating or WindowMode.Scratchpad;
             ScheduleLayoutSyncLocked(immediate: false);
         }
-        WindowPositioner.BringWindowToFront(hwnd);
+        WindowPositioner.BringWindowToFront(hwnd, isFloating);
         StateChanged?.Invoke();
     }
 
@@ -369,8 +378,54 @@ public sealed partial class HuperEngineService : IDisposable
                     }
                     break;
 
+                case WindowLifecycleEventKind.MoveSizeStarted:
+                    if (_workspace.FindWindow(ev.Hwnd) is { Mode: WindowMode.Tiled } &&
+                        WindowPositioner.QueryVisibleBounds(ev.Hwnd) is { } startBounds)
+                    {
+                        _nativeResizeHwnd = ev.Hwnd;
+                        _nativeResizeStartRect = startBounds;
+                        _nativeResizeLastWidth = startBounds.Width;
+                    }
+                    break;
+
+                case WindowLifecycleEventKind.LocationChanged:
+                    if (!_applyingNativeNeighborResize &&
+                        _nativeResizeHwnd == ev.Hwnd &&
+                        _workspace.FindWindow(ev.Hwnd) is { Mode: WindowMode.Tiled } &&
+                        WindowPositioner.QueryVisibleBounds(ev.Hwnd) is { } curBounds &&
+                        Math.Abs(curBounds.Width - _nativeResizeLastWidth) >= 2)
+                    {
+                        _nativeResizeLastWidth = curBounds.Width;
+                        bool draggedLeftEdge = Math.Abs(curBounds.X - _nativeResizeStartRect.X) >
+                                               Math.Abs(curBounds.Right - _nativeResizeStartRect.Right) + 2;
+                        double vpW = Math.Max(400, _workspace.GetUsableViewport().Width);
+                        double newFrac = (curBounds.Width + Config.GapsIn) / (vpW + Config.GapsIn);
+                        _workspace.ResizePairedColumnWidth(ev.Hwnd, newFrac, draggedLeftEdge);
+
+                        var targets = _workspace.ComputeTargetPlacements()
+                            .Where(c => c.Kind == PlacementKind.Visible && c.Hwnd != ev.Hwnd)
+                            .ToList();
+                        _applyingNativeNeighborResize = true;
+                        try
+                        {
+                            _positioner.ApplyPlacements(targets, skipHwnd: ev.Hwnd);
+                        }
+                        finally
+                        {
+                            _applyingNativeNeighborResize = false;
+                        }
+                        ScheduleLayoutSyncLocked(immediate: true);
+                    }
+                    break;
+
                 case WindowLifecycleEventKind.MoveSizeEnded:
-                    if (_workspace.FindWindow(ev.Hwnd) is { } moved && moved.Mode == WindowMode.Floating)
+                    if (_nativeResizeHwnd == ev.Hwnd)
+                    {
+                        _nativeResizeHwnd = 0;
+                        ScheduleLayoutSyncLocked(immediate: true);
+                        changed = true;
+                    }
+                    else if (_workspace.FindWindow(ev.Hwnd) is { } moved && moved.Mode == WindowMode.Floating)
                     {
                         if (WindowPositioner.QueryVisibleBounds(ev.Hwnd) is { } r)
                         {
@@ -417,7 +472,8 @@ public sealed partial class HuperEngineService : IDisposable
         }
 
         nint? focusToBringFront = null;
-        nint? closeTarget = null;
+        bool focusIsFloating = false;
+        bool hoverOnly = false;
         bool immediate = false;
 
         lock (_sync)
@@ -432,6 +488,49 @@ public sealed partial class HuperEngineService : IDisposable
                 case InputCommandKind.MoveToWorkspace:
                     _workspace.MoveFocusedToWorkspace(cmd.IntArg);
                     focusToBringFront = _workspace.GetFocusedHwnd();
+                    immediate = true;
+                    break;
+                case InputCommandKind.WorkspaceHistoryBack:
+                    if (_workspace.SwitchWorkspaceHistoryBack())
+                    {
+                        focusToBringFront = _workspace.GetFocusedHwnd();
+                        immediate = true;
+                    }
+                    break;
+                case InputCommandKind.WorkspaceHistoryForward:
+                    if (_workspace.SwitchWorkspaceHistoryForward())
+                    {
+                        focusToBringFront = _workspace.GetFocusedHwnd();
+                        immediate = true;
+                    }
+                    break;
+                case InputCommandKind.SetColumnPreset:
+                    _workspace.ApplyColumnPreset(cmd.IntArg);
+                    immediate = true;
+                    break;
+                case InputCommandKind.HoverPoint:
+                    if (!Config.EnableFocusFollowsMouse || _nativeResizeHwnd != 0 || _dragHwnd != 0 || _isOverlayVisible?.Invoke() == true)
+                    {
+                        return;
+                    }
+                    nint underCursor = User32.WindowFromPoint(new POINT { X = (int)cmd.DoubleX, Y = (int)cmd.DoubleY });
+                    if (underCursor == 0)
+                    {
+                        return;
+                    }
+                    nint rootHwnd = User32.GetAncestor(underCursor, Win32Constants.GA_ROOT);
+                    if (rootHwnd == 0)
+                    {
+                        rootHwnd = underCursor;
+                    }
+                    if (_workspace.GetFocusedHwnd() == rootHwnd || _workspace.FindWindow(rootHwnd) is null)
+                    {
+                        return;
+                    }
+                    _workspace.SetFocus(rootHwnd, ensureScroll: false);
+                    ApplyFocusStylingLocked(rootHwnd);
+                    focusToBringFront = rootHwnd;
+                    hoverOnly = true;
                     break;
                 case InputCommandKind.ScrollStripPixels:
                     _workspace.ScrollStripByPixels(cmd.DoubleX);
@@ -478,9 +577,6 @@ public sealed partial class HuperEngineService : IDisposable
                     _workspace.MoveFocusedToScratchpad();
                     focusToBringFront = _workspace.GetFocusedHwnd();
                     break;
-                case InputCommandKind.CloseFocused:
-                    closeTarget = _workspace.GetFocusedHwnd();
-                    break;
                 case InputCommandKind.DragBegin:
                     BeginDragLocked((int)cmd.DoubleX, (int)cmd.DoubleY);
                     break;
@@ -493,16 +589,19 @@ public sealed partial class HuperEngineService : IDisposable
                     break;
             }
 
-            ScheduleLayoutSyncLocked(immediate);
+            if (focusToBringFront is nint fCheck && fCheck != 0)
+            {
+                focusIsFloating = _workspace.FindWindow(fCheck)?.Mode is WindowMode.Floating or WindowMode.Scratchpad;
+            }
+            if (!hoverOnly)
+            {
+                ScheduleLayoutSyncLocked(immediate);
+            }
         }
 
-        if (closeTarget is nint ch)
-        {
-            WindowPositioner.CloseWindowGracefully(ch);
-        }
         if (focusToBringFront is nint fh && fh != 0)
         {
-            WindowPositioner.BringWindowToFront(fh);
+            WindowPositioner.BringWindowToFront(fh, focusIsFloating);
         }
 
         StateChanged?.Invoke();
@@ -562,7 +661,16 @@ public sealed partial class HuperEngineService : IDisposable
         if (mode == DragMode.Resize)
         {
             double deltaFraction = dx / (double)Math.Max(400, _workspace.GetUsableViewport().Width);
-            _workspace.AdjustColumnWidthFraction(_dragHwnd, deltaFraction);
+            if (_workspace.FindWindow(_dragHwnd) is { } dw &&
+                dw.Mode == WindowMode.Tiled &&
+                _workspace.ActiveWorkspace.Columns.FirstOrDefault(c => c.WindowHandles.Contains(_dragHwnd)) is { } col)
+            {
+                _workspace.ResizePairedColumnWidth(_dragHwnd, col.WidthFraction + deltaFraction, draggedLeftEdge: false);
+            }
+            else
+            {
+                _workspace.AdjustColumnWidthFraction(_dragHwnd, deltaFraction);
+            }
         }
         else if (mode == DragMode.MoveOrSwap)
         {
@@ -656,7 +764,7 @@ public sealed partial class HuperEngineService : IDisposable
             _animator.SetWindowTarget(cmd.Hwnd, cmd.VisibleRect, snapWindow);
         }
 
-        _animator.Step(dt, instant ? AnimationMode.Instant : Config.AnimationMode, Config.SpringStiffness, Config.SpringDamping);
+        _animator.Step(dt, instant ? AnimationMode.Instant : Config.AnimationMode, Config.SpringStiffness, Config.SpringDamping, Config.ScrollSpringStiffness, Config.ScrollSpringDamping);
 
         var (animX, animY) = _animator.GetScroll(active.Id);
         active.ScrollX = animX;
@@ -672,7 +780,7 @@ public sealed partial class HuperEngineService : IDisposable
             finalCommands.Add(cmd with { VisibleRect = animRect });
         }
 
-        var applyResult = _positioner.ApplyPlacements(finalCommands);
+        var applyResult = _positioner.ApplyPlacements(finalCommands, skipHwnd: _nativeResizeHwnd);
         _rescueGuard.RecordTrackedHwnds(finalCommands.Select(c => c.Hwnd));
 
         foreach (var (hwnd, insets) in applyResult.UpdatedInsets)
@@ -732,6 +840,7 @@ public sealed partial class HuperEngineService : IDisposable
                 var tiled = ws.LayoutKind switch
                 {
                     WorkspaceLayoutKind.InfiniteCanvas2D => InfiniteCanvasLayoutEngine.ComputePlacements(ws, viewport, _workspace.MonitorBounds, Config),
+                    WorkspaceLayoutKind.Grid2x2 => Grid2x2LayoutEngine.ComputePlacements(ws, viewport, _workspace.MonitorBounds, Config),
                     WorkspaceLayoutKind.Dwindle => DwindleLayoutEngine.ComputeDwindlePlacements(ws, viewport, Config),
                     WorkspaceLayoutKind.Monocle => DwindleLayoutEngine.ComputeMonoclePlacements(ws, viewport),
                     _ => ScrollStripLayoutEngine.ComputePlacements(ws, viewport, _workspace.MonitorBounds, Config)
@@ -749,12 +858,12 @@ public sealed partial class HuperEngineService : IDisposable
                 {
                     if (win.Mode == WindowMode.Fullscreen)
                     {
-                        list.Add(new WindowPlacementCommand(win.Hwnd, _workspace.MonitorBounds, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, _workspace.MonitorBounds, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd, WindowMode.Fullscreen));
                     }
                     else if (win.Mode == WindowMode.Floating)
                     {
                         var r = win.FloatingRect ?? new RectPx(viewport.X + 120, viewport.Y + 80, viewport.Width / 2, viewport.Height - 160);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd, WindowMode.Floating));
                     }
                 }
             }
@@ -765,12 +874,12 @@ public sealed partial class HuperEngineService : IDisposable
                     if (win.IsPinned)
                     {
                         var r = win.FloatingRect ?? win.LastVisibleRect ?? new RectPx(viewport.X + 80, viewport.Y + 80, 640, 480);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, active.FocusedHwnd == win.Hwnd));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, active.FocusedHwnd == win.Hwnd, WindowMode.Floating));
                     }
                     else
                     {
                         var park = ViewportCalculator.ComputeParkRect(_workspace.WorkArea, _workspace.MonitorBounds, win.LastVisibleRect ?? win.FloatingRect);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, park, win.FrameInsets, PlacementKind.ParkedOffScreen, false));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, park, win.FrameInsets, PlacementKind.ParkedOffScreen, false, win.Mode));
                     }
                 }
             }
@@ -781,12 +890,12 @@ public sealed partial class HuperEngineService : IDisposable
             if (_workspace.IsScratchpadOpen)
             {
                 var r = sp.FloatingRect ?? new RectPx(viewport.X + viewport.Width / 6, viewport.Y + viewport.Height / 6, viewport.Width * 2 / 3, viewport.Height * 2 / 3);
-                list.Add(new WindowPlacementCommand(sp.Hwnd, r, sp.FrameInsets, PlacementKind.Visible, _workspace.FocusedScratchpadHwnd == sp.Hwnd));
+                list.Add(new WindowPlacementCommand(sp.Hwnd, r, sp.FrameInsets, PlacementKind.Visible, _workspace.FocusedScratchpadHwnd == sp.Hwnd, WindowMode.Scratchpad));
             }
             else
             {
                 var park = ViewportCalculator.ComputeParkRect(_workspace.WorkArea, _workspace.MonitorBounds, sp.LastVisibleRect ?? sp.FloatingRect);
-                list.Add(new WindowPlacementCommand(sp.Hwnd, park, sp.FrameInsets, PlacementKind.ParkedOffScreen, false));
+                list.Add(new WindowPlacementCommand(sp.Hwnd, park, sp.FrameInsets, PlacementKind.ParkedOffScreen, false, WindowMode.Scratchpad));
             }
         }
 

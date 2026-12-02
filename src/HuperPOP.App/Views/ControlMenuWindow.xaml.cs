@@ -81,6 +81,7 @@ public partial class ControlMenuWindow : Window
         try
         {
             ChkActiveBorder.IsChecked = cfg.EnableActiveWindowBorder;
+            ChkFocusFollowsMouse.IsChecked = cfg.EnableFocusFollowsMouse;
             ChkSystemAccent.IsChecked = cfg.UseSystemAccentColor;
             CmbAnimMode.SelectedItem = cfg.AnimationMode;
             SldWheelStep.Value = cfg.WheelScrollStepPx;
@@ -257,6 +258,7 @@ public partial class ControlMenuWindow : Window
             WheelScrollStepPx = (int)SldWheelStep.Value,
             AnimationMode = CmbAnimMode.SelectedItem is AnimationMode m ? m : AnimationMode.Spring,
             EnableActiveWindowBorder = ChkActiveBorder.IsChecked == true,
+            EnableFocusFollowsMouse = ChkFocusFollowsMouse.IsChecked == true,
             UseSystemAccentColor = ChkSystemAccent.IsChecked == true
         };
         _configService.Save(updated);

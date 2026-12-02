@@ -52,18 +52,37 @@ public static class ScrollStripLayoutEngine
             widths[i] = ComputeColumnWidthPx(columns[i].Column.WidthFraction, viewport.Width, config.GapsIn);
         }
 
-        // Prevent 1px rounding seam on odd viewport widths when two 0.5 columns sit side-by-side.
-        for (int i = 0; i + 1 < columns.Count; i += 2)
+        // Prevent rounding seams when groups of columns partition viewport.Width cleanly (pairs summing to 1.0 or triplets of 1/3).
+        int idx = 0;
+        while (idx < columns.Count)
         {
-            if (Math.Abs(columns[i].Column.WidthFraction - 0.5) < 0.001 &&
-                Math.Abs(columns[i + 1].Column.WidthFraction - 0.5) < 0.001)
+            if (idx + 2 < columns.Count &&
+                Math.Abs(columns[idx].Column.WidthFraction - 0.333333) < 0.01 &&
+                Math.Abs(columns[idx + 1].Column.WidthFraction - 0.333333) < 0.01 &&
+                Math.Abs(columns[idx + 2].Column.WidthFraction - 0.333333) < 0.01)
             {
-                int sum = widths[i] + config.GapsIn + widths[i + 1];
-                if (sum != viewport.Width)
+                int sum3 = widths[idx] + widths[idx + 1] + widths[idx + 2] + (config.GapsIn * 2);
+                if (sum3 != viewport.Width)
                 {
-                    widths[i + 1] = Math.Max(220, viewport.Width - config.GapsIn - widths[i]);
+                    widths[idx + 2] = Math.Max(220, viewport.Width - (config.GapsIn * 2) - widths[idx] - widths[idx + 1]);
                 }
+                idx += 3;
+                continue;
             }
+
+            if (idx + 1 < columns.Count &&
+                Math.Abs(columns[idx].Column.WidthFraction + columns[idx + 1].Column.WidthFraction - 1.0) < 0.01)
+            {
+                int sum2 = widths[idx] + config.GapsIn + widths[idx + 1];
+                if (sum2 != viewport.Width)
+                {
+                    widths[idx + 1] = Math.Max(220, viewport.Width - config.GapsIn - widths[idx]);
+                }
+                idx += 2;
+                continue;
+            }
+
+            idx++;
         }
 
         return widths;

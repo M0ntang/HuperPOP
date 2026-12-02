@@ -128,8 +128,30 @@ public sealed partial class HuperEngineService
                     else if (arg1.Equals("canvas", StringComparison.OrdinalIgnoreCase)) _workspace.SetLayoutMode(WorkspaceLayoutKind.InfiniteCanvas2D);
                     else if (arg1.Equals("dwindle", StringComparison.OrdinalIgnoreCase)) _workspace.SetLayoutMode(WorkspaceLayoutKind.Dwindle);
                     else if (arg1.Equals("monocle", StringComparison.OrdinalIgnoreCase)) _workspace.SetLayoutMode(WorkspaceLayoutKind.Monocle);
+                    else if (arg1.Equals("grid", StringComparison.OrdinalIgnoreCase) || arg1.Equals("2x2", StringComparison.OrdinalIgnoreCase)) _workspace.SetLayoutMode(WorkspaceLayoutKind.Grid2x2);
                     else _workspace.SetLayoutMode(WorkspaceLayoutKind.ScrollStrip);
                     ScheduleLayoutSyncLocked(immediate: true);
+                }
+                StateChanged?.Invoke();
+                break;
+            case "columns" when int.TryParse(arg1, NumberStyles.Integer, CultureInfo.InvariantCulture, out int cols):
+                OnInputCommand(new InputCommand(InputCommandKind.SetColumnPreset, IntArg: cols));
+                lock (_sync) { ScheduleLayoutSyncLocked(immediate: true); }
+                break;
+            case "historyback":
+                OnInputCommand(new InputCommand(InputCommandKind.WorkspaceHistoryBack));
+                break;
+            case "historyforward":
+                OnInputCommand(new InputCommand(InputCommandKind.WorkspaceHistoryForward));
+                break;
+            case "pairresize" when double.TryParse(arg1, NumberStyles.Float, CultureInfo.InvariantCulture, out double newFrac):
+                lock (_sync)
+                {
+                    if (_workspace.GetFocusedHwnd() is nint fh)
+                    {
+                        _workspace.ResizePairedColumnWidth(fh, newFrac, draggedLeftEdge: false);
+                        ScheduleLayoutSyncLocked(immediate: true);
+                    }
                 }
                 StateChanged?.Invoke();
                 break;
@@ -165,9 +187,6 @@ public sealed partial class HuperEngineService
                 break;
             case "rescan":
                 RescanWindows();
-                break;
-            case "close":
-                OnInputCommand(new InputCommand(InputCommandKind.CloseFocused));
                 break;
             case "exit":
                 Task.Run(async () =>

@@ -142,6 +142,9 @@ public static class User32
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
 
+    [DllImport("user32.dll")]
+    public static extern nint WindowFromPoint(POINT point);
+
     [DllImport("kernel32.dll")]
     public static extern uint GetCurrentThreadId();
 

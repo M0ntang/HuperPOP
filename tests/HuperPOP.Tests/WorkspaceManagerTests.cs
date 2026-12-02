@@ -83,13 +83,93 @@ public sealed class WorkspaceManagerTests
         mgr.MoveFocusedToWorkspace(3);
         Assert.Single(mgr.GetWorkspace(1).Windows);
         Assert.Single(mgr.GetWorkspace(3).Windows);
+        Assert.Equal(3, mgr.ActiveWorkspaceId);
+        Assert.Equal((nint)2, mgr.GetFocusedHwnd());
 
-        mgr.SwitchWorkspace(3);
         mgr.ToggleScratchpad();
         mgr.MoveFocusedToScratchpad();
         Assert.True(mgr.IsScratchpadOpen);
         Assert.Single(mgr.ScratchpadWindows);
         Assert.Empty(mgr.GetWorkspace(3).Windows);
+    }
+
+    [Fact]
+    public void WorkspaceHistory_BackAndForward_FollowsMruOrder()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.SwitchWorkspace(5);
+        mgr.SwitchWorkspace(3);
+        mgr.SwitchWorkspace(7);
+
+        Assert.Equal(7, mgr.ActiveWorkspaceId);
+        mgr.SwitchWorkspaceHistoryBack();
+        Assert.Equal(3, mgr.ActiveWorkspaceId);
+        mgr.SwitchWorkspaceHistoryBack();
+        Assert.Equal(5, mgr.ActiveWorkspaceId);
+        mgr.SwitchWorkspaceHistoryBack();
+        Assert.Equal(1, mgr.ActiveWorkspaceId);
+
+        mgr.SwitchWorkspaceHistoryForward();
+        Assert.Equal(5, mgr.ActiveWorkspaceId);
+        mgr.SwitchWorkspaceHistoryForward();
+        Assert.Equal(3, mgr.ActiveWorkspaceId);
+    }
+
+    [Fact]
+    public void ApplyColumnPreset_OneTwoThreeFour_LayoutsCorrectly()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "B", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "C", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(4, "D", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        mgr.ApplyColumnPreset(3);
+        var three = mgr.ComputeTargetPlacements();
+        Assert.Equal(1920, three[0].VisibleRect.Width + three[1].VisibleRect.Width + three[2].VisibleRect.Width);
+        Assert.Equal(PlacementKind.Visible, three[2].Kind);
+
+        mgr.ApplyColumnPreset(1);
+        var one = mgr.ComputeTargetPlacements();
+        Assert.Equal(1920, one.Single(p => p.IsFocused).VisibleRect.Width);
+
+        mgr.ApplyColumnPreset(4);
+        var four = mgr.ComputeTargetPlacements();
+        Assert.Equal(WorkspaceLayoutKind.Grid2x2, mgr.ActiveWorkspace.LayoutKind);
+        Assert.Equal(new RectPx(0, 0, 960, 514), four[0].VisibleRect);
+        Assert.Equal(new RectPx(960, 514, 960, 514), four[3].VisibleRect);
+    }
+
+    [Fact]
+    public void ResizePairedColumnWidth_AdjustsNeighborSimultaneouslyPreservingPairSum()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "B", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        mgr.ResizePairedColumnWidth(1, 0.70, draggedLeftEdge: false);
+        var placements = mgr.ComputeTargetPlacements();
+        var left = placements.Single(p => p.Hwnd == 1).VisibleRect;
+        var right = placements.Single(p => p.Hwnd == 2).VisibleRect;
+
+        Assert.Equal(0, right.X - left.Right);
+        Assert.Equal(1920, left.Width + right.Width);
+        Assert.InRange(left.Width, 1340, 1348);
+        Assert.InRange(right.Width, 572, 580);
+    }
+
+    [Fact]
+    public void SetFocusWithoutEnsureScroll_DoesNotAutoScrollStrip()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "B", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "C", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.SetStripScrollAbsolute(0);
+
+        mgr.SetFocus(2, ensureScroll: false);
+        Assert.Equal(0.0, mgr.ActiveWorkspace.TargetScrollX);
+        Assert.Equal((nint)2, mgr.GetFocusedHwnd());
     }
 
     [Fact]

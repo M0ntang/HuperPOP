@@ -109,7 +109,16 @@ public sealed class SpringAnimator
 
     public void RemoveWindow(nint hwnd) => _windows.Remove(hwnd);
 
-    public void Step(double dtSeconds, AnimationMode mode, double stiffness, double damping)
+    public void Step(double dtSeconds, AnimationMode mode, double stiffness, double damping) =>
+        Step(dtSeconds, mode, stiffness, damping, stiffness, damping);
+
+    public void Step(
+        double dtSeconds,
+        AnimationMode mode,
+        double windowStiffness,
+        double windowDamping,
+        double scrollStiffness,
+        double scrollDamping)
     {
         if (dtSeconds <= 0)
         {
@@ -123,18 +132,8 @@ public sealed class SpringAnimator
             return;
         }
 
-        double effectiveStiffness = mode switch
-        {
-            AnimationMode.Snappy => stiffness * 1.6,
-            AnimationMode.HyprBezier => stiffness * 1.15,
-            _ => stiffness
-        };
-        double effectiveDamping = mode switch
-        {
-            AnimationMode.Snappy => damping * 1.28,
-            AnimationMode.HyprBezier => damping * 0.88, // subtle Hyprland overshoot curve
-            _ => damping
-        };
+        (double winK, double winC) = TuneConstants(mode, windowStiffness, windowDamping);
+        (double scrK, double scrC) = TuneConstants(mode, scrollStiffness, scrollDamping);
 
         double clampedDt = Math.Min(dtSeconds, 0.25);
         int subSteps = Math.Max(1, (int)Math.Ceiling(clampedDt / MaxSubStep));
@@ -144,8 +143,8 @@ public sealed class SpringAnimator
 
         foreach (var s in _scrolls.Values)
         {
-            bool xDone = StepScalar(ref s.CurrentX, ref s.VelX, s.TargetX, effectiveStiffness, effectiveDamping, h, subSteps);
-            bool yDone = StepScalar(ref s.CurrentY, ref s.VelY, s.TargetY, effectiveStiffness, effectiveDamping, h, subSteps);
+            bool xDone = StepScalar(ref s.CurrentX, ref s.VelX, s.TargetX, scrK, scrC, h, subSteps);
+            bool yDone = StepScalar(ref s.CurrentY, ref s.VelY, s.TargetY, scrK, scrC, h, subSteps);
             if (!xDone || !yDone)
             {
                 anyActive = true;
@@ -164,10 +163,10 @@ public sealed class SpringAnimator
             double width = w.Current.Width;
             double height = w.Current.Height;
 
-            bool d1 = StepScalar(ref x, ref w.Vx, w.Target.X, effectiveStiffness, effectiveDamping, h, subSteps);
-            bool d2 = StepScalar(ref y, ref w.Vy, w.Target.Y, effectiveStiffness, effectiveDamping, h, subSteps);
-            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, effectiveStiffness, effectiveDamping, h, subSteps);
-            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, effectiveStiffness, effectiveDamping, h, subSteps);
+            bool d1 = StepScalar(ref x, ref w.Vx, w.Target.X, winK, winC, h, subSteps);
+            bool d2 = StepScalar(ref y, ref w.Vy, w.Target.Y, winK, winC, h, subSteps);
+            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, winK, winC, h, subSteps);
+            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, winK, winC, h, subSteps);
 
             w.Current = new RectF(x, y, Math.Max(1.0, width), Math.Max(1.0, height));
             w.Active = !(d1 && d2 && d3 && d4);
@@ -179,6 +178,13 @@ public sealed class SpringAnimator
 
         IsAnimating = anyActive;
     }
+
+    private static (double K, double C) TuneConstants(AnimationMode mode, double stiffness, double damping) => mode switch
+    {
+        AnimationMode.Snappy => (stiffness * 1.6, damping * 1.28),
+        AnimationMode.HyprBezier => (stiffness * 1.15, damping * 0.88),
+        _ => (stiffness, damping)
+    };
 
     private void SnapAll()
     {

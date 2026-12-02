@@ -282,6 +282,7 @@
                         <StackPanel>
                             <TextBlock Text="Внешний вид, рамка и анимация" FontWeight="SemiBold" FontSize="13.5" Margin="0,0,0,8" Foreground="{DynamicResource HuperTextPrimaryBrush}" />
                             <CheckBox x:Name="ChkActiveBorder" AutomationProperties.AutomationId="ChkActiveBorder" Content="Подсветка рамки активного окна (нативный Windows 11 DWM)" Checked="SettingControl_Changed" Unchecked="SettingControl_Changed" Margin="0,3" />
+                            <CheckBox x:Name="ChkFocusFollowsMouse" AutomationProperties.AutomationId="ChkFocusFollowsMouse" Content="Фокус следует за курсором (наведение мыши на окно)" Checked="SettingControl_Changed" Unchecked="SettingControl_Changed" Margin="0,3" />
                             <CheckBox x:Name="ChkSystemAccent" AutomationProperties.AutomationId="ChkSystemAccent" Content="Системный акцентный цвет Windows 11" Checked="SettingControl_Changed" Unchecked="SettingControl_Changed" Margin="0,3,0,8" />
 
                             <Grid>
@@ -335,15 +336,17 @@
                         <StackPanel>
                             <TextBlock Text="Горячие клавиши Hyprland + Бесконечная лента" FontWeight="SemiBold" FontSize="13.5" Margin="0,0,0,6" Foreground="{DynamicResource HuperTextPrimaryBrush}" />
                             <TextBlock FontSize="12" LineHeight="20" TextWrapping="Wrap" Foreground="{DynamicResource HuperTextSecondaryBrush}">
-                                • Alt + Колесико: пролистывание окон в длину (два окна рядом, если их 2+; одно окно — на весь экран)&#x0a;
+                                • Наведение курсора / Alt + ← / →: переключение фокуса между окнами&#x0a;
+                                • Alt + Колесико: плавная прокрутка ленты окон (два окна рядом; одно — на весь экран)&#x0a;
+                                • Ctrl + Alt + 1..4: 1 / 2 / 3 столбца или 4 — сетка 2×2 (четыре прямоугольника)&#x0a;
+                                • Alt + 1..9 / Alt + Shift + 1..9: рабочие столы / перенести окно и перейти за ним&#x0a;
+                                • Alt + Боковые кнопки мыши: переход по столам в порядке использования (назад / вперёд)&#x0a;
+                                • Ctrl + Shift + Пробел (или Alt + V): переключить летающее окно (скруглённое, поверх всех)&#x0a;
+                                • Край окна или Alt + ПКМ: живое синхронное изменение ширины соседних окон&#x0a;
                                 • Alt + Shift + Колесико / Alt + СКМ: панорама бесконечного 2D рабочего стола&#x0a;
-                                • Alt + 1..9 / Alt + Shift + 1..9: рабочие столы / перенести окно на стол&#x0a;
-                                • Alt + M (или Alt + ,): открыть это меню (летающие окна и настройки)&#x0a;
-                                • Alt + Space / Alt + O: лаунчер приложений / обзор всех столов (HyprExpo)&#x0a;
-                                • Alt + T / Alt + I: цикл раскладки / Бесконечный 2D холст&#x0a;
-                                • Alt + R / Alt + [ ]: ширина колонки / стек в колонке&#x0a;
-                                • Alt + V / Alt + F / Alt + P / Alt + S: плавающее / на весь экран / закрепить / Scratchpad&#x0a;
-                                • Alt + Q / Alt + Shift + Q: закрыть окно / выход из HuperPOP
+                                • Alt + M (или Alt + ,) / Alt + Space / Alt + O: меню / лаунчер / обзор столов (HyprExpo)&#x0a;
+                                • Alt + T / Alt + I / Alt + F / Alt + P / Alt + S: раскладка / 2D холст / полный экран / закрепить / Scratchpad&#x0a;
+                                • Alt + Shift + Q: выход из HuperPOP
                             </TextBlock>
                         </StackPanel>
                     </Border>

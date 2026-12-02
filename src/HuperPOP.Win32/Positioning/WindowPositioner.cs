@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using HuperPOP.Core.Models;
 using HuperPOP.Core.Primitives;
+using HuperPOP.Win32.Appearance;
 using HuperPOP.Win32.Native;
 
 namespace HuperPOP.Win32.Positioning;
@@ -12,14 +13,16 @@ public sealed record ApplyPlacementsResult(
 
 /// <summary>
 /// High-performance Win32 window mover/resizer using DWM extended-frame compensation,
-/// actual-rect drift detection, synchronous zoom restore, BeginDeferWindowPos batching,
-/// per-window UIPI fallback, and MINMAXINFO unresizable detection.
+/// smooth GPU surface sliding (no SWP_NOCOPYBITS), corner-preference & Topmost sync,
+/// actual-rect drift detection, BeginDeferWindowPos batching, and per-window UIPI fallback.
 /// </summary>
 public sealed class WindowPositioner
 {
     private const int ErrorAccessDenied = 5;
     private readonly Dictionary<nint, RectPx> _lastAppliedRects = [];
     private readonly Dictionary<nint, int> _sizeMismatchCounts = [];
+    private readonly Dictionary<nint, bool> _lastTopMost = [];
+    private readonly Dictionary<nint, uint> _lastCornerPref = [];
 
     public static FrameInsets QueryExtendedFrameDelta(nint hwnd)
     {
@@ -68,15 +71,19 @@ public sealed class WindowPositioner
     {
         _lastAppliedRects.Remove(hwnd);
         _sizeMismatchCounts.Remove(hwnd);
+        _lastTopMost.Remove(hwnd);
+        _lastCornerPref.Remove(hwnd);
     }
 
     public void ClearCache()
     {
         _lastAppliedRects.Clear();
         _sizeMismatchCounts.Clear();
+        _lastTopMost.Clear();
+        _lastCornerPref.Clear();
     }
 
-    public ApplyPlacementsResult ApplyPlacements(IReadOnlyList<WindowPlacementCommand> commands)
+    public ApplyPlacementsResult ApplyPlacements(IReadOnlyList<WindowPlacementCommand> commands, nint skipHwnd = 0)
     {
         var denied = new List<nint>();
         var unresizable = new List<nint>();
@@ -87,19 +94,25 @@ public sealed class WindowPositioner
             return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
         }
 
-        var pending = new List<(WindowPlacementCommand Cmd, RectPx Target)>(commands.Count);
+        var pending = new List<(WindowPlacementCommand Cmd, RectPx Target, bool SameSize)>(commands.Count);
         foreach (var cmd in commands)
         {
+            if (cmd.Hwnd == skipHwnd)
+            {
+                continue;
+            }
+
             if (!User32.IsWindow(cmd.Hwnd))
             {
                 InvalidateCache(cmd.Hwnd);
                 continue;
             }
 
+            SyncCornerAndZOrder(cmd);
+
             var effectiveCmd = cmd;
             if (User32.IsZoomed(cmd.Hwnd))
             {
-                // Synchronous restore ensures maximized (8,8,8,8) bounds are cleared before tiling/parking.
                 User32.ShowWindow(cmd.Hwnd, Win32Constants.SW_RESTORE);
                 _lastAppliedRects.Remove(cmd.Hwnd);
                 var freshInsets = QueryExtendedFrameDelta(cmd.Hwnd);
@@ -108,15 +121,18 @@ public sealed class WindowPositioner
             }
 
             var target = effectiveCmd.SetWindowPosRect;
+            bool hasActual = User32.GetWindowRect(effectiveCmd.Hwnd, out RECT actual);
             if (_lastAppliedRects.TryGetValue(effectiveCmd.Hwnd, out var cached) &&
                 cached == target &&
-                IsActualRectAligned(effectiveCmd.Hwnd, target))
+                hasActual &&
+                IsRectWithinTolerance(actual, target))
             {
                 _sizeMismatchCounts.Remove(effectiveCmd.Hwnd);
                 continue;
             }
 
-            pending.Add((effectiveCmd, target));
+            bool sameSize = hasActual && actual.Width == target.Width && actual.Height == target.Height;
+            pending.Add((effectiveCmd, target, sameSize));
         }
 
         if (pending.Count == 0)
@@ -124,19 +140,19 @@ public sealed class WindowPositioner
             return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
         }
 
-        const uint flags =
+        const uint baseFlags =
             Win32Constants.SWP_NOZORDER |
             Win32Constants.SWP_NOACTIVATE |
-            Win32Constants.SWP_NOOWNERZORDER |
-            Win32Constants.SWP_NOCOPYBITS;
+            Win32Constants.SWP_NOOWNERZORDER;
 
         nint hdwp = User32.BeginDeferWindowPos(pending.Count);
         bool batchOk = hdwp != 0;
 
         if (batchOk)
         {
-            foreach (var (cmd, rect) in pending)
+            foreach (var (cmd, rect, sameSize) in pending)
             {
+                uint flags = sameSize ? (baseFlags | Win32Constants.SWP_NOSIZE) : baseFlags;
                 hdwp = User32.DeferWindowPos(hdwp, cmd.Hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height, flags);
                 if (hdwp == 0)
                 {
@@ -148,7 +164,7 @@ public sealed class WindowPositioner
 
         if (batchOk && User32.EndDeferWindowPos(hdwp))
         {
-            foreach (var (cmd, rect) in pending)
+            foreach (var (cmd, rect, _) in pending)
             {
                 _lastAppliedRects[cmd.Hwnd] = rect;
                 CheckFixedSizeConstraint(cmd, rect, unresizable);
@@ -157,9 +173,9 @@ public sealed class WindowPositioner
         }
 
         // UIPI / single-HWND fallback: apply individually with SWP_ASYNCWINDOWPOS.
-        const uint asyncFlags = flags | Win32Constants.SWP_ASYNCWINDOWPOS;
-        foreach (var (cmd, rect) in pending)
+        foreach (var (cmd, rect, sameSize) in pending)
         {
+            uint asyncFlags = (sameSize ? (baseFlags | Win32Constants.SWP_NOSIZE) : baseFlags) | Win32Constants.SWP_ASYNCWINDOWPOS;
             if (User32.SetWindowPos(cmd.Hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height, asyncFlags))
             {
                 _lastAppliedRects[cmd.Hwnd] = rect;
@@ -172,6 +188,30 @@ public sealed class WindowPositioner
         }
 
         return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
+    }
+
+    private void SyncCornerAndZOrder(WindowPlacementCommand cmd)
+    {
+        bool isFloatingLayer = cmd.Mode is WindowMode.Floating or WindowMode.Scratchpad;
+        uint desiredCorner = isFloatingLayer ? Win32Constants.DWMWCP_ROUND : Win32Constants.DWMWCP_DONOTROUND;
+        if (!_lastCornerPref.TryGetValue(cmd.Hwnd, out uint prevCorner) || prevCorner != desiredCorner)
+        {
+            DwmFluentStyler.SetWindowCornerPreference(cmd.Hwnd, desiredCorner);
+            _lastCornerPref[cmd.Hwnd] = desiredCorner;
+        }
+
+        bool wantTopMost = cmd.Kind != PlacementKind.ParkedOffScreen && isFloatingLayer;
+        bool hadTopMost = _lastTopMost.TryGetValue(cmd.Hwnd, out bool prevTop) && prevTop;
+        if (wantTopMost != hadTopMost || (wantTopMost && !_lastTopMost.ContainsKey(cmd.Hwnd)))
+        {
+            nint zAfter = wantTopMost ? -1 : -2; // HWND_TOPMOST vs HWND_NOTOPMOST
+            User32.SetWindowPos(
+                cmd.Hwnd,
+                zAfter,
+                0, 0, 0, 0,
+                Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER);
+            _lastTopMost[cmd.Hwnd] = wantTopMost;
+        }
     }
 
     private void CheckFixedSizeConstraint(WindowPlacementCommand cmd, RectPx target, List<nint> unresizable)
@@ -199,20 +239,13 @@ public sealed class WindowPositioner
         }
     }
 
-    private static bool IsActualRectAligned(nint hwnd, RectPx target)
-    {
-        if (!User32.GetWindowRect(hwnd, out RECT actual))
-        {
-            return false;
-        }
+    private static bool IsRectWithinTolerance(RECT actual, RectPx target) =>
+        Math.Abs(actual.Left - target.X) <= 4 &&
+        Math.Abs(actual.Top - target.Y) <= 4 &&
+        Math.Abs(actual.Width - target.Width) <= 4 &&
+        Math.Abs(actual.Height - target.Height) <= 4;
 
-        return Math.Abs(actual.Left - target.X) <= 4 &&
-               Math.Abs(actual.Top - target.Y) <= 4 &&
-               Math.Abs(actual.Width - target.Width) <= 4 &&
-               Math.Abs(actual.Height - target.Height) <= 4;
-    }
-
-    public static void BringWindowToFront(nint hwnd)
+    public static void BringWindowToFront(nint hwnd, bool isFloatingTopMost = false)
     {
         if (!User32.IsWindow(hwnd))
         {
@@ -241,7 +274,11 @@ public sealed class WindowPositioner
                 attached = User32.AttachThreadInput(curThread, fgThread, true);
             }
 
-            User32.BringWindowToTop(hwnd);
+            if (isFloatingTopMost)
+            {
+                User32.SetWindowPos(hwnd, -1, 0, 0, 0, 0,
+                    Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOOWNERZORDER);
+            }
             User32.SetForegroundWindow(hwnd);
         }
         finally

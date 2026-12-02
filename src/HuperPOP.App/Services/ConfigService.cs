@@ -69,18 +69,23 @@ public sealed class ConfigService : IDisposable
                 string json = File.ReadAllText(_configPath);
                 cfg = JsonSerializer.Deserialize<HuperConfig>(json, JsonOptions) ?? new HuperConfig();
                 using var doc = JsonDocument.Parse(json);
-                bool hasV2 = doc.RootElement.TryGetProperty("configVersion", out var vp) &&
-                             vp.ValueKind == JsonValueKind.Number &&
-                             vp.GetInt32() >= 2;
-                if (!hasV2)
+                int ver = doc.RootElement.TryGetProperty("configVersion", out var vp) &&
+                          vp.ValueKind == JsonValueKind.Number
+                    ? vp.GetInt32()
+                    : 1;
+                if (ver < 3)
                 {
                     cfg = cfg with
                     {
-                        ConfigVersion = 2,
-                        GapsIn = 0,
-                        GapsOut = 0,
+                        ConfigVersion = 3,
+                        GapsIn = ver < 2 ? 0 : cfg.GapsIn,
+                        GapsOut = ver < 2 ? 0 : cfg.GapsOut,
+                        WheelScrollStepPx = 360,
                         SpringDamping = 44.0,
-                        EnableActiveWindowBorder = true
+                        ScrollSpringStiffness = 220.0,
+                        ScrollSpringDamping = 29.6,
+                        EnableActiveWindowBorder = true,
+                        EnableFocusFollowsMouse = true
                     };
                     File.WriteAllText(_configPath, JsonSerializer.Serialize(cfg, JsonOptions));
                 }

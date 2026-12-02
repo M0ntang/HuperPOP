@@ -23,4 +23,23 @@
 | `SpringAnimatorTests` + `RulesAndBezierTests` | Unit | 6 | PASS | Пружинная физика, `HyprBezier`, `Snappy`, `Instant`, правила окон |
 | `WindowEligibilityTests` | Unit | 2 | PASS | Игнорирование `WS_CHILD`/`Chrome Legacy Window`, авто-float `AmneziaVPN`/`!HasMaximizeBox`, `FloatingApps` |
 | `WorkspaceManagerTests` + `WorkspaceNavigationAndModesTests` + `ScrollStripEdgeCasesTests` + `HuperConfigTests` | Unit | 19 | PASS | Авторастягивание при уходе 2-го окна, живое переключение `ApplyFloatingAppsPolicy`, столы 1..9, Scratchpad |
-| `LiveSandboxE2ETests` | E2E (Spring + Win32 + IPC + UIA) | 1 | PASS | Живой `HuperPOP.exe` с `AnimationMode.Spring`: отсутствие дока и оверлея, 100% растяжка 1 окна, 0px зазор при 2 окнах, возврат к 100% при float 2-го, меню `ControlMenuWindow` в UIA, скролл 4 окон, парковка и спасение при выходе |
+| `LiveSandboxE2ETests` | E2E (Spring + Win32 + IPC + UIA) | 1 | PASS | Живой `HuperPOP.exe` с `AnimationMode.Spring`: отсутствие дока и оверлея, 100% растяжка 1 окна, 0px зазор при 2 окнах, возврат к 100% при float 2-го, меню `ControlMenuWindow` в UIA, скролл 4 окон, пресеты 3 колонки и сетка 2×2, живой синхронный `pairresize`, follow-on-move + MRU `historyback`/`historyforward`, парковка и спасение при выходе |
+
+---
+
+## 4. Обновление HuperPOP v3
+
+### Что добавлено и проверено в v3
+- **Скругление углов и Z-порядок**: плавающие/Scratchpad окна получают `DWMWCP_ROUND` и `HWND_TOPMOST` (всегда поверх), а тайловые/полноэкранные — `DWMWCP_DONOTROUND` и `HWND_NOTOPMOST` (`WindowPositioner.SyncCornerAndZOrder`).
+- **Плавная прокрутка**: `WheelScrollStepPx = 360`, `ScrollSpringStiffness = 220.0`, `ScrollSpringDamping = 29.6`, удалён `SWP_NOCOPYBITS`, добавлен `SWP_NOSIZE` при чистой трансляции.
+- **Фокус по наведению и стрелки**: `EnableFocusFollowsMouse` (35 мс троттлинг `HoverPoint` с `WindowFromPoint` + `GetAncestor(GA_ROOT)`, без автопрокрутки ленты) + `Alt + Left / Right`.
+- **MRU-история столов**: `Alt + XBUTTON1 / XBUTTON2` перемещает по рабочим столам в порядке использования (`SwitchWorkspaceHistoryBack` / `Forward`).
+- **Быстрый float и удаление `Alt + Q`**: добавлено `Ctrl + Shift + Space` для переключения плавающего режима; `Alt + Q` удалено полностью.
+- **Синхронный живой ресайз**: перетаскивание границы тайлового окна (`MoveSizeStarted` + `LocationChanged` -> `ResizePairedColumnWidth` с `skipHwnd`) и `Alt + ПКМ` мгновенно подгоняют соседнее окно в реальном времени.
+- **Follow-on-move (`Alt + Shift + 1..9`)** и **пресеты столбцов/сетки (`Ctrl + Alt + 1..4`)** с `Grid2x2LayoutEngine` (2 строки × 2 столбца).
+
+### Итоги проверки v3
+- Команда: `. .\scripts\dotnet-env.ps1; dotnet test HuperPOP.sln -c Release --no-build --logger "console;verbosity=normal" --collect:"XPlat Code Coverage"`
+- Результат: **49 пройдено, 0 не пройдено, 0 пропущено**.
+- Покрытие `HuperPOP.Core`: **84.77% Line** / **72.60% Branch**.
+- Однофайловый релиз: `dist\HuperPOP.exe` (**771 630 байт**).
