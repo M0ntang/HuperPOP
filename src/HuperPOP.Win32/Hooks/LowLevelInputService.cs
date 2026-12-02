@@ -1,0 +1,308 @@
+using System.Runtime.InteropServices;
+using HuperPOP.Core.Primitives;
+using HuperPOP.Win32.Native;
+
+namespace HuperPOP.Win32.Hooks;
+
+public enum InputCommandKind
+{
+    SwitchWorkspace,
+    MoveToWorkspace,
+    ScrollStripPixels,
+    PanCanvas,
+    FocusDirection,
+    MoveWindowDirection,
+    ConsumeOrExpelRight,
+    CycleColumnWidth,
+    CenterColumn,
+    ToggleFloating,
+    ToggleFullscreen,
+    TogglePin,
+    CycleLayout,
+    SetInfiniteCanvasLayout,
+    ToggleScratchpad,
+    MoveToScratchpad,
+    ToggleLauncher,
+    ToggleOverview,
+    CloseFocused,
+    LaunchTerminal,
+    ExitWm,
+    DragBegin,
+    DragDelta,
+    DragEnd
+}
+
+public enum DragMode
+{
+    MoveOrSwap,
+    Resize,
+    Pan2D
+}
+
+public sealed record InputCommand(
+    InputCommandKind Kind,
+    int IntArg = 0,
+    double DoubleX = 0,
+    double DoubleY = 0,
+    Direction Direction = Direction.Left,
+    DragMode DragMode = DragMode.MoveOrSwap);
+
+/// <summary>
+/// Dedicated high-priority thread running WH_KEYBOARD_LL and WH_MOUSE_LL hooks.
+/// Implements Alt+1..9, Alt+MouseWheel horizontal strip scrolling, Alt+Drag move/resize/pan,
+/// Hyprland shortcuts, and Alt menu-bar flicker suppression.
+/// </summary>
+public sealed class LowLevelInputService : IDisposable
+{
+    private const int VkShift = 0x10;
+    private const int VkLMenu = 0xA4;
+    private const int VkRMenu = 0xA5;
+    private const int VkMenu = 0x12;
+    private const int VkSpace = 0x20;
+    private const int VkReturn = 0x0D;
+    private const int VkLeft = 0x25;
+    private const int VkUp = 0x26;
+    private const int VkRight = 0x27;
+    private const int VkDown = 0x28;
+    private const int VkOemOpenBrackets = 0xDB;
+    private const int VkOemCloseBrackets = 0xDD;
+
+    private readonly LowLevelHookProc _kbdProc;
+    private readonly LowLevelHookProc _mouseProc;
+    private readonly Action<InputCommand> _onCommand;
+    private readonly Func<int> _getWheelStepPx;
+
+    private Thread? _hookThread;
+    private uint _hookThreadId;
+    private nint _kbdHook;
+    private nint _mouseHook;
+    private volatile bool _running;
+    private bool _altConsumedByCombo;
+    private DragMode? _activeDrag;
+    private POINT _lastDragPoint;
+
+    public LowLevelInputService(Action<InputCommand> onCommand, Func<int> getWheelStepPx)
+    {
+        _onCommand = onCommand ?? throw new ArgumentNullException(nameof(onCommand));
+        _getWheelStepPx = getWheelStepPx ?? throw new ArgumentNullException(nameof(getWheelStepPx));
+        _kbdProc = KeyboardHookCallback;
+        _mouseProc = MouseHookCallback;
+    }
+
+    public void Start()
+    {
+        if (_running)
+        {
+            return;
+        }
+
+        _running = true;
+        var ready = new ManualResetEventSlim(false);
+        _hookThread = new Thread(() =>
+        {
+            _hookThreadId = User32.GetCurrentThreadId();
+            nint hMod = User32.GetModuleHandleW(null);
+            _kbdHook = User32.SetWindowsHookExW(Win32Constants.WH_KEYBOARD_LL, _kbdProc, hMod, 0);
+            _mouseHook = User32.SetWindowsHookExW(Win32Constants.WH_MOUSE_LL, _mouseProc, hMod, 0);
+            ready.Set();
+
+            while (User32.GetMessageW(out MSG msg, 0, 0, 0) > 0)
+            {
+                User32.TranslateMessage(ref msg);
+                User32.DispatchMessageW(ref msg);
+            }
+
+            if (_kbdHook != 0) User32.UnhookWindowsHookEx(_kbdHook);
+            if (_mouseHook != 0) User32.UnhookWindowsHookEx(_mouseHook);
+            _kbdHook = 0;
+            _mouseHook = 0;
+        })
+        {
+            IsBackground = true,
+            Name = "HuperPOP.InputHookThread",
+            Priority = ThreadPriority.Highest
+        };
+
+        _hookThread.Start();
+        ready.Wait();
+    }
+
+    private static bool IsAltPressed() =>
+        (User32.GetAsyncKeyState(VkMenu) & 0x8000) != 0 ||
+        (User32.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 ||
+        (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
+
+    private static bool IsShiftPressed() =>
+        (User32.GetAsyncKeyState(VkShift) & 0x8000) != 0;
+
+    private nint KeyboardHookCallback(int nCode, nuint wParam, nint lParam)
+    {
+        if (nCode < 0)
+        {
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
+
+        var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
+        if ((kb.flags & Win32Constants.LLKHF_INJECTED) != 0)
+        {
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
+
+        uint msg = (uint)wParam;
+        bool isKeyDown = msg == Win32Constants.WM_KEYDOWN || msg == Win32Constants.WM_SYSKEYDOWN;
+        bool isKeyUp = msg == Win32Constants.WM_KEYUP || msg == Win32Constants.WM_SYSKEYUP;
+        int vk = (int)kb.vkCode;
+
+        if (isKeyUp && (vk == VkLMenu || vk == VkRMenu || vk == VkMenu))
+        {
+            if (_altConsumedByCombo)
+            {
+                _altConsumedByCombo = false;
+                // Suppress Windows menu-bar / KeyTip activation on Alt release.
+                User32.keybd_event(0xFF, 0, 0, 0);
+                User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, 0);
+            }
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
+
+        if (!isKeyDown || !IsAltPressed())
+        {
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
+
+        bool shift = IsShiftPressed();
+        InputCommand? cmd = ResolveAltKeyCombo(vk, shift);
+        if (cmd is not null)
+        {
+            _altConsumedByCombo = true;
+            _onCommand(cmd);
+            return 1;
+        }
+
+        return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+    }
+
+    private nint MouseHookCallback(int nCode, nuint wParam, nint lParam)
+    {
+        if (nCode < 0)
+        {
+            return User32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        var ms = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+        uint msg = (uint)wParam;
+
+        if (msg == Win32Constants.WM_MOUSEWHEEL && IsAltPressed())
+        {
+            short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
+            double notches = -wheelDelta / 120.0;
+            _altConsumedByCombo = true;
+
+            if (IsShiftPressed())
+            {
+                _onCommand(new InputCommand(InputCommandKind.PanCanvas, DoubleX: 0, DoubleY: notches * _getWheelStepPx()));
+            }
+            else
+            {
+                _onCommand(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
+            }
+            return 1;
+        }
+
+        if (msg == Win32Constants.WM_MOUSEHWHEEL && IsAltPressed())
+        {
+            short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
+            double notches = wheelDelta / 120.0;
+            _altConsumedByCombo = true;
+            _onCommand(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
+            return 1;
+        }
+
+        if (IsAltPressed() && _activeDrag is null &&
+            (msg == Win32Constants.WM_LBUTTONDOWN || msg == Win32Constants.WM_RBUTTONDOWN || msg == Win32Constants.WM_MBUTTONDOWN))
+        {
+            _activeDrag = msg switch
+            {
+                Win32Constants.WM_LBUTTONDOWN => DragMode.MoveOrSwap,
+                Win32Constants.WM_RBUTTONDOWN => DragMode.Resize,
+                _ => DragMode.Pan2D
+            };
+            _lastDragPoint = ms.pt;
+            _altConsumedByCombo = true;
+            _onCommand(new InputCommand(InputCommandKind.DragBegin, DoubleX: ms.pt.X, DoubleY: ms.pt.Y, DragMode: _activeDrag.Value));
+            return 1;
+        }
+
+        if (_activeDrag is { } mode)
+        {
+            if (msg == Win32Constants.WM_MOUSEMOVE)
+            {
+                int dx = ms.pt.X - _lastDragPoint.X;
+                int dy = ms.pt.Y - _lastDragPoint.Y;
+                _lastDragPoint = ms.pt;
+                if (dx != 0 || dy != 0)
+                {
+                    _onCommand(new InputCommand(InputCommandKind.DragDelta, DoubleX: dx, DoubleY: dy, DragMode: mode));
+                }
+                return User32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+            }
+
+            if (msg == Win32Constants.WM_LBUTTONUP || msg == Win32Constants.WM_RBUTTONUP || msg == Win32Constants.WM_MBUTTONUP)
+            {
+                _activeDrag = null;
+                _onCommand(new InputCommand(InputCommandKind.DragEnd, DragMode: mode));
+                return 1;
+            }
+        }
+
+        return User32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+    }
+
+    private static InputCommand? ResolveAltKeyCombo(int vk, bool shift)
+    {
+        if (vk >= '1' && vk <= '9')
+        {
+            int ws = vk - '0';
+            return new InputCommand(shift ? InputCommandKind.MoveToWorkspace : InputCommandKind.SwitchWorkspace, IntArg: ws);
+        }
+
+        return vk switch
+        {
+            VkSpace => new InputCommand(InputCommandKind.ToggleLauncher),
+            VkReturn => new InputCommand(InputCommandKind.LaunchTerminal),
+            'O' => new InputCommand(InputCommandKind.ToggleOverview),
+            'S' => new InputCommand(shift ? InputCommandKind.MoveToScratchpad : InputCommandKind.ToggleScratchpad),
+            'Q' => new InputCommand(shift ? InputCommandKind.ExitWm : InputCommandKind.CloseFocused),
+            'F' => new InputCommand(InputCommandKind.ToggleFullscreen),
+            'V' => new InputCommand(InputCommandKind.ToggleFloating),
+            'P' => new InputCommand(InputCommandKind.TogglePin),
+            'R' => new InputCommand(InputCommandKind.CycleColumnWidth),
+            'T' => new InputCommand(InputCommandKind.CycleLayout),
+            'I' => new InputCommand(InputCommandKind.SetInfiniteCanvasLayout),
+            'C' => new InputCommand(InputCommandKind.CenterColumn),
+            VkOemOpenBrackets or VkOemCloseBrackets => new InputCommand(InputCommandKind.ConsumeOrExpelRight),
+            VkLeft or 'H' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Left),
+            VkRight or 'L' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Right),
+            VkUp or 'K' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Up),
+            VkDown or 'J' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Down),
+            _ => null
+        };
+    }
+
+    public void Dispose()
+    {
+        if (!_running)
+        {
+            return;
+        }
+
+        _running = false;
+        if (_hookThreadId != 0)
+        {
+            User32.PostThreadMessageW(_hookThreadId, Win32Constants.WM_QUIT, 0, 0);
+        }
+        _hookThread?.Join(1000);
+        GC.KeepAlive(_kbdProc);
+        GC.KeepAlive(_mouseProc);
+    }
+}
