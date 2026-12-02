@@ -17,12 +17,14 @@ public partial class AppLauncherWindow : Window
         Action Execute);
 
     private readonly HuperEngineService _engine;
+    private readonly Action _openMenu;
     private IReadOnlyList<AppLaunchEntry> _cachedApps = [];
     private List<LauncherItem> _allItems = [];
 
-    public AppLauncherWindow(HuperEngineService engine)
+    public AppLauncherWindow(HuperEngineService engine, Action openMenu)
     {
         _engine = engine;
+        _openMenu = openMenu;
         InitializeComponent();
 
         SourceInitialized += (_, _) =>
@@ -49,15 +51,17 @@ public partial class AppLauncherWindow : Window
 
     private void RebuildItems()
     {
-        var items = new List<LauncherItem>();
-        var snap = _engine.GetCurrentSnapshot();
+        var items = new List<LauncherItem>
+        {
+            new("Меню: Летающие окна и настройки", "Добавить плавающие приложения, параметры (Alt + M)", "Меню", null, _openMenu)
+        };
 
-        foreach (var w in snap.ActiveWindows)
+        foreach (var w in _engine.GetAllManagedWindows())
         {
             long hwnd = w.Hwnd;
             items.Add(new LauncherItem(
-                string.IsNullOrWhiteSpace(w.Title) ? w.ProcessName : w.Title,
-                $"Открытое окно · {w.ProcessName}",
+                w.Title,
+                $"Стол {w.WorkspaceId} · {w.ProcessName}",
                 "Окно",
                 w.Icon,
                 () => _engine.FocusAndRevealWindow((nint)hwnd)));

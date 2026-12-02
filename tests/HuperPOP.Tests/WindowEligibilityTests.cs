@@ -7,9 +7,9 @@ namespace HuperPOP.Tests;
 public sealed class WindowEligibilityTests
 {
     [Fact]
-    public void EvaluatesStandardAppAsTile_AndToolOrCloakedOrPopupAsIgnoreOrFloat()
+    public void EvaluatesStandardResizableAppAsTile_AndHandlesChildHiddenOwnerNonMaxAndFloatingApps()
     {
-        var config = new HuperConfig();
+        var config = new HuperConfig { FloatingApps = ["Telegram"] };
 
         var standard = new WindowCandidateInfo(
             Hwnd: 1,
@@ -23,31 +23,36 @@ public sealed class WindowEligibilityTests
             IsTopMost: false,
             HasCaption: true,
             HasThickFrame: true,
-            HasOwner: false,
+            HasMaximizeBox: true,
+            HasVisibleOwner: false,
             IsPopup: false,
+            IsChildWindow: false,
             Width: 1200,
             Height: 800);
 
         Assert.Equal(EligibilityDecision.Tile, WindowEligibilityEvaluator.Evaluate(standard, config));
 
-        var cloaked = standard with { IsCloaked = true };
-        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(cloaked, config));
+        // Child / internal Chrome host windows must always be ignored
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(standard with { IsChildWindow = true }, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(standard with { Title = "Chrome Legacy Window" }, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(standard with { ClassName = "Chrome_RenderWidgetHostHWND" }, config));
 
-        var tool = standard with { IsToolWindow = true };
-        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(tool, config));
+        // Cloaked and tool windows ignored
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(standard with { IsCloaked = true }, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(standard with { IsToolWindow = true }, config));
 
-        var dialog = standard with { HasOwner = true, HasThickFrame = false };
-        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(dialog, config));
-
-        var taskMgr = standard with { ProcessName = "Taskmgr" };
-        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(taskMgr, config));
+        // Non-maximizable / fixed-size apps (e.g. AmneziaVPN) or visible owner dialogs float
+        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(standard with { HasMaximizeBox = false }, config));
+        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(standard with { HasVisibleOwner = true }, config));
+        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(standard with { ProcessName = "AmneziaVPN" }, config));
+        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(standard with { ProcessName = "Telegram" }, config));
     }
 
     [Fact]
     public void SandboxPrefix_IgnoresNonMatchingWindows()
     {
         var config = new HuperConfig { SandboxTitlePrefix = "HUPERPOP_E2E_" };
-        var regular = new WindowCandidateInfo(1, "Notepad", "Notepad", "notepad", true, false, false, false, false, true, true, false, false, 800, 600);
+        var regular = new WindowCandidateInfo(1, "Notepad", "Notepad", "notepad", true, false, false, false, false, true, true, true, false, false, false, 800, 600);
         var sandboxed = regular with { Title = "HUPERPOP_E2E_Alpha" };
 
         Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(regular, config));

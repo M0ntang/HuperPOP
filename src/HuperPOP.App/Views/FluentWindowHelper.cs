@@ -73,7 +73,6 @@ public static class FluentWindowHelper
     public static void SyncAppResourceTheme(ResourceDictionary resources, FluentThemeColors theme)
     {
         resources["HuperAccentBrush"] = new SolidColorBrush(theme.AccentColor);
-        resources["HuperSecondaryAccentBrush"] = new SolidColorBrush(theme.SecondaryAccentColor);
         resources["HuperAccentSubtleBrush"] = new SolidColorBrush(Color.FromArgb(44, theme.AccentColor.R, theme.AccentColor.G, theme.AccentColor.B));
 
         if (theme.IsDarkMode)

@@ -5,13 +5,21 @@ using HuperPOP.Win32.Native;
 
 namespace HuperPOP.Win32.Positioning;
 
+public sealed record ApplyPlacementsResult(
+    IReadOnlyList<nint> AccessDeniedHwnds,
+    IReadOnlyList<nint> UnresizableHwnds,
+    IReadOnlyList<(nint Hwnd, FrameInsets UpdatedInsets)> UpdatedInsets);
+
 /// <summary>
 /// High-performance Win32 window mover/resizer using DWM extended-frame compensation,
-/// dirty-rect caching, BeginDeferWindowPos batching, and per-window UIPI fallback.
+/// actual-rect drift detection, synchronous zoom restore, BeginDeferWindowPos batching,
+/// per-window UIPI fallback, and MINMAXINFO unresizable detection.
 /// </summary>
 public sealed class WindowPositioner
 {
+    private const int ErrorAccessDenied = 5;
     private readonly Dictionary<nint, RectPx> _lastAppliedRects = [];
+    private readonly Dictionary<nint, int> _sizeMismatchCounts = [];
 
     public static FrameInsets QueryExtendedFrameDelta(nint hwnd)
     {
@@ -56,44 +64,64 @@ public sealed class WindowPositioner
             : null;
     }
 
-    public void InvalidateCache(nint hwnd) => _lastAppliedRects.Remove(hwnd);
-
-    public void ClearCache() => _lastAppliedRects.Clear();
-
-    public void ApplyPlacements(IReadOnlyList<WindowPlacementCommand> commands)
+    public void InvalidateCache(nint hwnd)
     {
+        _lastAppliedRects.Remove(hwnd);
+        _sizeMismatchCounts.Remove(hwnd);
+    }
+
+    public void ClearCache()
+    {
+        _lastAppliedRects.Clear();
+        _sizeMismatchCounts.Clear();
+    }
+
+    public ApplyPlacementsResult ApplyPlacements(IReadOnlyList<WindowPlacementCommand> commands)
+    {
+        var denied = new List<nint>();
+        var unresizable = new List<nint>();
+        var refreshedInsets = new List<(nint, FrameInsets)>();
+
         if (commands.Count == 0)
         {
-            return;
+            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
         }
 
-        var pending = new List<(nint Hwnd, RectPx Rect)>(commands.Count);
+        var pending = new List<(WindowPlacementCommand Cmd, RectPx Target)>(commands.Count);
         foreach (var cmd in commands)
         {
             if (!User32.IsWindow(cmd.Hwnd))
             {
-                _lastAppliedRects.Remove(cmd.Hwnd);
+                InvalidateCache(cmd.Hwnd);
                 continue;
             }
 
-            if (cmd.Kind != PlacementKind.ParkedOffScreen && User32.IsZoomed(cmd.Hwnd))
+            var effectiveCmd = cmd;
+            if (User32.IsZoomed(cmd.Hwnd))
             {
-                User32.ShowWindowAsync(cmd.Hwnd, Win32Constants.SW_RESTORE);
+                // Synchronous restore ensures maximized (8,8,8,8) bounds are cleared before tiling/parking.
+                User32.ShowWindow(cmd.Hwnd, Win32Constants.SW_RESTORE);
                 _lastAppliedRects.Remove(cmd.Hwnd);
+                var freshInsets = QueryExtendedFrameDelta(cmd.Hwnd);
+                refreshedInsets.Add((cmd.Hwnd, freshInsets));
+                effectiveCmd = cmd with { Insets = freshInsets };
             }
 
-            var target = cmd.SetWindowPosRect;
-            if (_lastAppliedRects.TryGetValue(cmd.Hwnd, out var cached) && cached == target)
+            var target = effectiveCmd.SetWindowPosRect;
+            if (_lastAppliedRects.TryGetValue(effectiveCmd.Hwnd, out var cached) &&
+                cached == target &&
+                IsActualRectAligned(effectiveCmd.Hwnd, target))
             {
+                _sizeMismatchCounts.Remove(effectiveCmd.Hwnd);
                 continue;
             }
 
-            pending.Add((cmd.Hwnd, target));
+            pending.Add((effectiveCmd, target));
         }
 
         if (pending.Count == 0)
         {
-            return;
+            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
         }
 
         const uint flags =
@@ -107,9 +135,9 @@ public sealed class WindowPositioner
 
         if (batchOk)
         {
-            foreach (var (hwnd, rect) in pending)
+            foreach (var (cmd, rect) in pending)
             {
-                hdwp = User32.DeferWindowPos(hdwp, hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height, flags);
+                hdwp = User32.DeferWindowPos(hdwp, cmd.Hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height, flags);
                 if (hdwp == 0)
                 {
                     batchOk = false;
@@ -120,29 +148,68 @@ public sealed class WindowPositioner
 
         if (batchOk && User32.EndDeferWindowPos(hdwp))
         {
-            foreach (var (hwnd, rect) in pending)
+            foreach (var (cmd, rect) in pending)
             {
-                _lastAppliedRects[hwnd] = rect;
+                _lastAppliedRects[cmd.Hwnd] = rect;
+                CheckFixedSizeConstraint(cmd, rect, unresizable);
             }
+            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
+        }
+
+        // UIPI / single-HWND fallback: apply individually with SWP_ASYNCWINDOWPOS.
+        const uint asyncFlags = flags | Win32Constants.SWP_ASYNCWINDOWPOS;
+        foreach (var (cmd, rect) in pending)
+        {
+            if (User32.SetWindowPos(cmd.Hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height, asyncFlags))
+            {
+                _lastAppliedRects[cmd.Hwnd] = rect;
+                CheckFixedSizeConstraint(cmd, rect, unresizable);
+            }
+            else if (Marshal.GetLastWin32Error() == ErrorAccessDenied)
+            {
+                denied.Add(cmd.Hwnd);
+            }
+        }
+
+        return new ApplyPlacementsResult(denied, unresizable, refreshedInsets);
+    }
+
+    private void CheckFixedSizeConstraint(WindowPlacementCommand cmd, RectPx target, List<nint> unresizable)
+    {
+        if (cmd.Kind != PlacementKind.Visible || !User32.GetWindowRect(cmd.Hwnd, out RECT actual))
+        {
             return;
         }
 
-        // Mandatory UIPI / single-HWND fallback: apply individually with SWP_ASYNCWINDOWPOS.
-        const uint asyncFlags = flags | Win32Constants.SWP_ASYNCWINDOWPOS;
-        foreach (var (hwnd, rect) in pending)
+        int dw = Math.Abs(target.Width - actual.Width);
+        int dh = Math.Abs(target.Height - actual.Height);
+        if (dw > 100 || dh > 100)
         {
-            try
+            int count = _sizeMismatchCounts.GetValueOrDefault(cmd.Hwnd) + 1;
+            _sizeMismatchCounts[cmd.Hwnd] = count;
+            if (count >= 4)
             {
-                if (User32.SetWindowPos(hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height, asyncFlags))
-                {
-                    _lastAppliedRects[hwnd] = rect;
-                }
-            }
-            catch
-            {
-                // Elevated / protected window denied access; skip without breaking remaining windows.
+                _sizeMismatchCounts.Remove(cmd.Hwnd);
+                unresizable.Add(cmd.Hwnd);
             }
         }
+        else
+        {
+            _sizeMismatchCounts.Remove(cmd.Hwnd);
+        }
+    }
+
+    private static bool IsActualRectAligned(nint hwnd, RectPx target)
+    {
+        if (!User32.GetWindowRect(hwnd, out RECT actual))
+        {
+            return false;
+        }
+
+        return Math.Abs(actual.Left - target.X) <= 4 &&
+               Math.Abs(actual.Top - target.Y) <= 4 &&
+               Math.Abs(actual.Width - target.Width) <= 4 &&
+               Math.Abs(actual.Height - target.Height) <= 4;
     }
 
     public static void BringWindowToFront(nint hwnd)
@@ -154,7 +221,7 @@ public sealed class WindowPositioner
 
         if (User32.IsIconic(hwnd))
         {
-            User32.ShowWindowAsync(hwnd, Win32Constants.SW_RESTORE);
+            User32.ShowWindow(hwnd, Win32Constants.SW_RESTORE);
         }
 
         nint fg = User32.GetForegroundWindow();

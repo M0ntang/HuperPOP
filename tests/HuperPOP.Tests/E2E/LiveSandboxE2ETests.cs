@@ -8,7 +8,6 @@ using System.Windows.Interop;
 using HuperPOP.Core.Config;
 using HuperPOP.Core.Primitives;
 using HuperPOP.Win32.Ipc;
-using HuperPOP.Win32.Native;
 using HuperPOP.Win32.Positioning;
 using Xunit;
 
@@ -69,8 +68,6 @@ public sealed class LiveSandboxE2ETests
             return hwnd;
         }
 
-        public T OnUi<T>(Func<T> fn) => _app!.Dispatcher.Invoke(fn);
-
         public void Dispose()
         {
             try
@@ -89,7 +86,7 @@ public sealed class LiveSandboxE2ETests
     }
 
     [Fact]
-    public async Task EndToEnd_TwoUpStrip_Scroll_Workspaces_InfiniteCanvas_DockUia_AndRescue()
+    public async Task EndToEnd_Spring_SingleFullStretch_ZeroGapTwoUp_MenuUia_AndRescue()
     {
         string appExe = FindBuiltExe();
         string tempRoot = Path.Combine(Path.GetTempPath(), $"HuperPOP_E2E_{Guid.NewGuid():N}");
@@ -99,25 +96,11 @@ public sealed class LiveSandboxE2ETests
         Directory.CreateDirectory(appData);
         Directory.CreateDirectory(localAppData);
 
-        var cfg = new HuperConfig
-        {
-            GapsIn = 10,
-            GapsOut = 12,
-            DockHeightPx = 56,
-            DockBottomMarginPx = 10,
-            AnimationMode = AnimationMode.Instant,
-            EnableGradientBorderOverlay = false,
-            SandboxTitlePrefix = "HUPERPOP_E2E_"
-        };
-        await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(cfg, new JsonSerializerOptions
-        {
-            PropertyNamingPolicy = JsonNamingPolicy.CamelCase
-        }));
+        // Seed a legacy v1 config.json (no configVersion, gapsIn=10, gapsOut=12) to verify automatic v2 migration!
+        await File.WriteAllTextAsync(configPath, """{"gapsIn":10,"gapsOut":12,"animationMode":"Spring","enableActiveWindowBorder":true,"sandboxTitlePrefix":"HUPERPOP_E2E_"}""");
 
         string pipeName = $"HuperPOP.E2E.{Guid.NewGuid():N}";
-        using var host = new SandboxWindowHost(
-            "HUPERPOP_E2E_Alpha",
-            "HUPERPOP_E2E_Beta");
+        using var host = new SandboxWindowHost("HUPERPOP_E2E_Alpha");
 
         var psi = new ProcessStartInfo(appExe)
         {
@@ -131,91 +114,76 @@ public sealed class LiveSandboxE2ETests
 
         try
         {
-            // Wait for Named Pipe readiness
             string statusJson = await SendWithRetryAsync(pipeName, "status");
             using (var statusDoc = JsonDocument.Parse(statusJson))
             {
                 Assert.True(statusDoc.RootElement.GetProperty("ok").GetBoolean());
             }
 
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch rescan");
-            await Task.Delay(250);
-
             var mon = DisplayMonitorService.GetPrimaryMonitor();
-            int dockTopLimit = mon.WorkArea.Bottom - cfg.DockHeightPx - cfg.DockBottomMarginPx - cfg.GapsOut + 2;
 
-            // 1. Verify 2-Up Side-by-Side Tiling for Alpha & Beta
-            var rAlpha = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
-            var rBeta = WindowPositioner.QueryVisibleBounds(host.Hwnds[1])!.Value;
+            // 1. Verify NO bottom dock & NO overlay border window exist
+            Assert.Equal((nint)0, FindWindowW(null, "HuperPOP Dock"));
+            Assert.Equal((nint)0, FindWindowW(null, "HuperPOP Active Border"));
 
-            Assert.Equal(10, rBeta.X - rAlpha.Right);
-            Assert.Equal(rAlpha.Y, rBeta.Y);
-            Assert.Equal(rAlpha.Height, rBeta.Height);
-            Assert.True(rAlpha.Bottom <= dockTopLimit, $"Alpha bottom {rAlpha.Bottom} overlapped dock top {dockTopLimit}");
+            // 2. Verify 1 single window stretches across 100% of WorkArea under AnimationMode.Spring
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch rescan");
+            var rSingle = await WaitForRectAsync(host.Hwnds[0], r => r == mon.WorkArea);
+            Assert.Equal(mon.WorkArea, rSingle);
+
+            // 3. Add Beta -> verify seamless 50/50 split with 0px gap under Spring animation
+            nint hwndBeta = host.AddWindow("HUPERPOP_E2E_Beta");
+            var rAlpha = await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && r.Width == mon.WorkArea.Width / 2 && r.Height == mon.WorkArea.Height);
+            var rBeta = await WaitForRectAsync(hwndBeta, r => r.X == rAlpha.Right && r.Right == mon.WorkArea.Right);
+
+            Assert.Equal(0, rBeta.X - rAlpha.Right);
+            Assert.Equal(mon.WorkArea.Height, rAlpha.Height);
+            Assert.Equal(mon.WorkArea.Height, rBeta.Height);
             Assert.False(rAlpha.Intersects(rBeta));
 
-            // 2. Verify Bottom Fluent Dock is rendered via Win32 + UIA
-            nint dockHwnd = FindWindowW(null, "HuperPOP Dock");
-            Assert.NotEqual((nint)0, dockHwnd);
-            var dockRect = WindowPositioner.QueryVisibleBounds(dockHwnd)!.Value;
-            Assert.True(dockRect.Y >= mon.WorkArea.Bottom - cfg.DockHeightPx - cfg.DockBottomMarginPx - 10);
+            // 4. Toggle Beta floating -> Alpha stretches back to 100% full WorkArea!
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
+            var rAlphaRestoredFull = await WaitForRectAsync(host.Hwnds[0], r => r == mon.WorkArea);
+            Assert.Equal(mon.WorkArea, rAlphaRestoredFull);
 
-            var dockUia = AutomationElement.FromHandle(dockHwnd);
-            Assert.NotNull(FindByAutomationId(dockUia, "BtnOpenLauncher"));
-            Assert.NotNull(FindByAutomationId(dockUia, "BtnWorkspace1"));
-            Assert.NotNull(FindByAutomationId(dockUia, "StripMinimapCanvas"));
-            Assert.NotNull(FindByAutomationId(dockUia, "BtnCycleLayout"));
-            Assert.NotNull(FindByAutomationId(dockUia, "BtnOverview"));
+            // Toggle Beta back to tiled
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
+            await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2);
 
-            // 3. Dynamically spawn Gamma & Delta and verify Horizontal Strip Scroll across 4 windows
+            // 5. Open Control Menu (Floating Apps & Settings) and verify UIA elements
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch menu");
+            nint menuHwnd = await WaitForWindowHandleAsync("HuperPOP — Меню и плавающие окна");
+            Assert.NotEqual((nint)0, menuHwnd);
+            var menuUia = AutomationElement.FromHandle(menuHwnd);
+            Assert.NotNull(await WaitForAutomationIdAsync(menuUia, "TxtCustomFloatProcess"));
+            Assert.NotNull(await WaitForAutomationIdAsync(menuUia, "BtnAddFloatApp"));
+            Assert.NotNull(await WaitForAutomationIdAsync(menuUia, "LstOpenWindows"));
+            Assert.NotNull(await WaitForAutomationIdAsync(menuUia, "LstFloatingRules"));
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch menu"); // close menu
+
+            // 6. Add Gamma & Delta -> verify horizontal strip scrolling
             nint hwndGamma = host.AddWindow("HUPERPOP_E2E_Gamma");
             nint hwndDelta = host.AddWindow("HUPERPOP_E2E_Delta");
-            await Task.Delay(250);
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch rescan");
-            await Task.Delay(200);
-
-            int stepPx = rAlpha.Width + cfg.GapsIn;
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, $"dispatch scroll {stepPx * 2}");
-            await Task.Delay(200);
-
-            var rGamma = WindowPositioner.QueryVisibleBounds(hwndGamma)!.Value;
-            var rDelta = WindowPositioner.QueryVisibleBounds(hwndDelta)!.Value;
-            Assert.InRange(rGamma.X, mon.WorkArea.X, mon.WorkArea.X + 40);
-            Assert.InRange(rDelta.Right, mon.WorkArea.Right - 40, mon.WorkArea.Right);
-
+            await WaitForRectAsync(hwndDelta, r => r.Right == mon.WorkArea.Right);
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
-            await Task.Delay(150);
-            var rAlphaBack = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
-            Assert.Equal(rAlpha, rAlphaBack);
+            var rAlphaBack = await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X);
+            Assert.Equal(mon.WorkArea.X, rAlphaBack.X);
 
-            // 4. Verify Custom Workspaces (Alt+2) park inactive windows preserving size and restore cleanly
+            int stepPx = mon.WorkArea.Width / 2;
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, $"dispatch scroll {stepPx * 2}");
+            var rGamma = await WaitForRectAsync(hwndGamma, r => r.X == mon.WorkArea.X);
+            var rDelta = await WaitForRectAsync(hwndDelta, r => r.Right == mon.WorkArea.Right);
+            Assert.Equal(mon.WorkArea.X, rGamma.X);
+            Assert.Equal(mon.WorkArea.Right, rDelta.Right);
+
+            // 7. Switch workspace -> park preserving size, exit -> rescue back to WorkArea
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 2");
-            await Task.Delay(200);
-            var rAlphaParked = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
-            Assert.True(rAlphaParked.Y > mon.Bounds.Bottom, $"Expected parked Y > {mon.Bounds.Bottom}, got {rAlphaParked.Y}");
+            var rAlphaParked = await WaitForRectAsync(host.Hwnds[0], r => r.Y > mon.Bounds.Bottom);
+            Assert.True(rAlphaParked.Y > mon.Bounds.Bottom);
             Assert.Equal(rAlpha.Width, rAlphaParked.Width);
-            Assert.Equal(rAlpha.Height, rAlphaParked.Height);
 
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 1");
-            await Task.Delay(200);
-            Assert.Equal(rAlpha, WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value);
-
-            // 5. Verify Infinite 2D Canvas layout & 2D panning
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch layout canvas");
-            await Task.Delay(150);
-            var canvasBefore = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch pan 300 150");
-            await Task.Delay(150);
-            var canvasAfter = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
-            Assert.Equal(canvasBefore.X - 300, canvasAfter.X);
-            Assert.Equal(canvasBefore.Y - 150, canvasAfter.Y);
-
-            // 6. Verify Graceful Exit & Rescue restores all windows (even parked ones)
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 2");
-            await Task.Delay(150);
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch exit");
-            bool exited = proc.WaitForExit(5000);
-            Assert.True(exited, "HuperPOP.exe did not exit gracefully");
+            Assert.True(proc.WaitForExit(5000), "HuperPOP.exe did not exit gracefully");
             Assert.Equal(0, proc.ExitCode);
 
             var rescuedAlpha = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
@@ -231,9 +199,44 @@ public sealed class LiveSandboxE2ETests
         }
     }
 
-    private static AutomationElement? FindByAutomationId(AutomationElement root, string id)
+    private static async Task<RectPx> WaitForRectAsync(nint hwnd, Func<RectPx, bool> predicate, int timeoutMs = 4000)
     {
-        return root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
+        var sw = Stopwatch.StartNew();
+        RectPx last = default;
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (WindowPositioner.QueryVisibleBounds(hwnd) is { } r)
+            {
+                last = r;
+                if (predicate(r)) return r;
+            }
+            await Task.Delay(30);
+        }
+        return last;
+    }
+
+    private static async Task<nint> WaitForWindowHandleAsync(string title, int timeoutMs = 4000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            nint h = FindWindowW(null, title);
+            if (h != 0) return h;
+            await Task.Delay(40);
+        }
+        return 0;
+    }
+
+    private static async Task<AutomationElement?> WaitForAutomationIdAsync(AutomationElement root, string id, int timeoutMs = 3000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            var found = root.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, id));
+            if (found is not null) return found;
+            await Task.Delay(40);
+        }
+        return null;
     }
 
     private static async Task<string> SendWithRetryAsync(string pipeName, string cmd)

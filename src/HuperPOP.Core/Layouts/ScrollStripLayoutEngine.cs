@@ -5,10 +5,31 @@ using HuperPOP.Core.Primitives;
 namespace HuperPOP.Core.Layouts;
 
 /// <summary>
-/// Niri/Hyprland-inspired horizontal infinite strip layout defaulting to 2 windows side-by-side.
+/// Niri/Hyprland-inspired horizontal infinite strip layout:
+/// - 1 active tiled column stretches across 100% of the viewport.
+/// - 2+ columns default to 50%/50% side-by-side and scroll horizontally without shrinking.
 /// </summary>
 public static class ScrollStripLayoutEngine
 {
+    public sealed record ActiveStripColumn(int SourceIndex, StripColumn Column, IReadOnlyList<nint> TiledHandles);
+
+    public static IReadOnlyList<ActiveStripColumn> GetActiveColumns(WorkspaceState ws)
+    {
+        var list = new List<ActiveStripColumn>(ws.Columns.Count);
+        for (int i = 0; i < ws.Columns.Count; i++)
+        {
+            var col = ws.Columns[i];
+            var handles = col.WindowHandles
+                .Where(h => ws.Windows.TryGetValue(h, out var w) && w.Mode == WindowMode.Tiled)
+                .ToList();
+            if (handles.Count > 0)
+            {
+                list.Add(new ActiveStripColumn(i, col, handles));
+            }
+        }
+        return list;
+    }
+
     public static int ComputeColumnWidthPx(double widthFraction, int viewportWidth, int gapsIn)
     {
         double raw = (Math.Clamp(widthFraction, 0.2, 1.0) * (viewportWidth + gapsIn)) - gapsIn;
@@ -16,21 +37,26 @@ public static class ScrollStripLayoutEngine
     }
 
     public static IReadOnlyList<int> ComputeAllColumnWidthsPx(
-        IReadOnlyList<StripColumn> columns,
+        IReadOnlyList<ActiveStripColumn> columns,
         RectPx viewport,
         HuperConfig config)
     {
+        if (columns.Count == 1)
+        {
+            return [viewport.Width];
+        }
+
         var widths = new int[columns.Count];
         for (int i = 0; i < columns.Count; i++)
         {
-            widths[i] = ComputeColumnWidthPx(columns[i].WidthFraction, viewport.Width, config.GapsIn);
+            widths[i] = ComputeColumnWidthPx(columns[i].Column.WidthFraction, viewport.Width, config.GapsIn);
         }
 
         // Prevent 1px rounding seam on odd viewport widths when two 0.5 columns sit side-by-side.
         for (int i = 0; i + 1 < columns.Count; i += 2)
         {
-            if (Math.Abs(columns[i].WidthFraction - 0.5) < 0.001 &&
-                Math.Abs(columns[i + 1].WidthFraction - 0.5) < 0.001)
+            if (Math.Abs(columns[i].Column.WidthFraction - 0.5) < 0.001 &&
+                Math.Abs(columns[i + 1].Column.WidthFraction - 0.5) < 0.001)
             {
                 int sum = widths[i] + config.GapsIn + widths[i + 1];
                 if (sum != viewport.Width)
@@ -64,7 +90,8 @@ public static class ScrollStripLayoutEngine
 
     public static double ComputeMaxScrollX(WorkspaceState ws, RectPx viewport, HuperConfig config)
     {
-        var widths = ComputeAllColumnWidthsPx(ws.Columns, viewport, config);
+        var activeCols = GetActiveColumns(ws);
+        var widths = ComputeAllColumnWidthsPx(activeCols, viewport, config);
         int total = ComputeTotalStripWidth(widths, config.GapsIn);
         return Math.Max(0, total - viewport.Width);
     }
@@ -77,23 +104,34 @@ public static class ScrollStripLayoutEngine
 
     public static double ComputeScrollXToRevealColumn(
         WorkspaceState ws,
-        int columnIndex,
+        int sourceColumnIndex,
         RectPx viewport,
         HuperConfig config,
         bool center)
     {
-        if (columnIndex < 0 || columnIndex >= ws.Columns.Count)
+        var activeCols = GetActiveColumns(ws);
+        int activeIdx = -1;
+        for (int i = 0; i < activeCols.Count; i++)
         {
-            return ws.TargetScrollX;
+            if (activeCols[i].SourceIndex == sourceColumnIndex)
+            {
+                activeIdx = i;
+                break;
+            }
         }
 
-        var widths = ComputeAllColumnWidthsPx(ws.Columns, viewport, config);
+        if (activeIdx < 0)
+        {
+            return ClampScrollX(ws.TargetScrollX, ws, viewport, config);
+        }
+
+        var widths = ComputeAllColumnWidthsPx(activeCols, viewport, config);
         int colLeft = 0;
-        for (int i = 0; i < columnIndex; i++)
+        for (int i = 0; i < activeIdx; i++)
         {
             colLeft += widths[i] + config.GapsIn;
         }
-        int colWidth = widths[columnIndex];
+        int colWidth = widths[activeIdx];
         int colRight = colLeft + colWidth;
 
         double target = ws.TargetScrollX;
@@ -120,61 +158,54 @@ public static class ScrollStripLayoutEngine
         HuperConfig config)
     {
         var result = new List<WindowPlacementCommand>();
-        var widths = ComputeAllColumnWidthsPx(ws.Columns, viewport, config);
-        int scrollOffset = (int)Math.Round(ws.ScrollX);
+        var activeCols = GetActiveColumns(ws);
+        if (activeCols.Count == 0)
+        {
+            return result;
+        }
+
+        var widths = ComputeAllColumnWidthsPx(activeCols, viewport, config);
+        int maxScroll = Math.Max(0, ComputeTotalStripWidth(widths, config.GapsIn) - viewport.Width);
+        int scrollOffset = Math.Clamp((int)Math.Round(ws.ScrollX), 0, maxScroll);
         int stripX = 0;
 
-        for (int c = 0; c < ws.Columns.Count; c++)
+        for (int c = 0; c < activeCols.Count; c++)
         {
-            var col = ws.Columns[c];
+            var handles = activeCols[c].TiledHandles;
             int colW = widths[c];
             int screenX = viewport.X + stripX - scrollOffset;
 
-            int count = col.WindowHandles.Count;
-            var activeHandles = new List<nint>(count);
-            for (int r = 0; r < count; r++)
+            int activeCount = handles.Count;
+            int totalGapY = config.GapsIn * (activeCount - 1);
+            int baseH = Math.Max(120, (viewport.Height - totalGapY) / activeCount);
+            int curY = viewport.Y;
+
+            for (int r = 0; r < activeCount; r++)
             {
-                nint hnd = col.WindowHandles[r];
-                if (ws.Windows.TryGetValue(hnd, out var w) && w.Mode == WindowMode.Tiled)
+                nint hwnd = handles[r];
+                var win = ws.Windows[hwnd];
+
+                int h = (r == activeCount - 1) ? Math.Max(120, viewport.Bottom - curY) : baseH;
+                var visibleRect = new RectPx(screenX, curY, colW, h);
+                var kind = ViewportCalculator.ClassifyScreenRect(visibleRect, viewport, monitorBounds);
+
+                if (kind == PlacementKind.ParkedOffScreen)
                 {
-                    activeHandles.Add(hnd);
+                    visibleRect = ViewportCalculator.ComputeParkRect(viewport, monitorBounds, win.LastVisibleRect ?? visibleRect);
                 }
-            }
-
-            int activeCount = activeHandles.Count;
-            if (activeCount > 0)
-            {
-                int totalGapY = config.GapsIn * (activeCount - 1);
-                int baseH = Math.Max(120, (viewport.Height - totalGapY) / activeCount);
-                int curY = viewport.Y;
-
-                for (int r = 0; r < activeCount; r++)
+                else
                 {
-                    nint hwnd = activeHandles[r];
-                    var win = ws.Windows[hwnd];
-
-                    int h = (r == activeCount - 1) ? Math.Max(120, viewport.Bottom - curY) : baseH;
-                    var visibleRect = new RectPx(screenX, curY, colW, h);
-                    var kind = ViewportCalculator.ClassifyScreenRect(visibleRect, viewport, monitorBounds);
-
-                    if (kind == PlacementKind.ParkedOffScreen)
-                    {
-                        visibleRect = ViewportCalculator.ComputeParkRect(viewport, monitorBounds, win.LastVisibleRect ?? visibleRect);
-                    }
-                    else
-                    {
-                        win.LastVisibleRect = visibleRect;
-                    }
-
-                    result.Add(new WindowPlacementCommand(
-                        hwnd,
-                        visibleRect,
-                        win.FrameInsets,
-                        kind,
-                        ws.FocusedHwnd == hwnd));
-
-                    curY += h + config.GapsIn;
+                    win.LastVisibleRect = visibleRect;
                 }
+
+                result.Add(new WindowPlacementCommand(
+                    hwnd,
+                    visibleRect,
+                    win.FrameInsets,
+                    kind,
+                    ws.FocusedHwnd == hwnd));
+
+                curY += h + config.GapsIn;
             }
 
             stripX += colW + config.GapsIn;
@@ -189,29 +220,23 @@ public static class ScrollStripLayoutEngine
         HuperConfig config)
     {
         var result = new List<(nint, RectPx)>();
-        var widths = ComputeAllColumnWidthsPx(ws.Columns, viewport, config);
+        var activeCols = GetActiveColumns(ws);
+        var widths = ComputeAllColumnWidthsPx(activeCols, viewport, config);
         int stripX = 0;
 
-        for (int c = 0; c < ws.Columns.Count; c++)
+        for (int c = 0; c < activeCols.Count; c++)
         {
-            var col = ws.Columns[c];
+            var handles = activeCols[c].TiledHandles;
             int colW = widths[c];
-            var activeHandles = col.WindowHandles
-                .Where(h => ws.Windows.TryGetValue(h, out var w) && w.Mode == WindowMode.Tiled)
-                .ToList();
+            int totalGapY = config.GapsIn * (handles.Count - 1);
+            int baseH = Math.Max(120, (viewport.Height - totalGapY) / handles.Count);
+            int curY = viewport.Y;
 
-            if (activeHandles.Count > 0)
+            for (int r = 0; r < handles.Count; r++)
             {
-                int totalGapY = config.GapsIn * (activeHandles.Count - 1);
-                int baseH = Math.Max(120, (viewport.Height - totalGapY) / activeHandles.Count);
-                int curY = viewport.Y;
-
-                for (int r = 0; r < activeHandles.Count; r++)
-                {
-                    int h = (r == activeHandles.Count - 1) ? Math.Max(120, viewport.Bottom - curY) : baseH;
-                    result.Add((activeHandles[r], new RectPx(viewport.X + stripX, curY, colW, h)));
-                    curY += h + config.GapsIn;
-                }
+                int h = (r == handles.Count - 1) ? Math.Max(120, viewport.Bottom - curY) : baseH;
+                result.Add((handles[r], new RectPx(viewport.X + stripX, curY, colW, h)));
+                curY += h + config.GapsIn;
             }
 
             stripX += colW + config.GapsIn;

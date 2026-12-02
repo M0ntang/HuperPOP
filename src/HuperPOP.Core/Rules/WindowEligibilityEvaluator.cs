@@ -23,8 +23,10 @@ public sealed record WindowCandidateInfo(
     bool IsTopMost,
     bool HasCaption,
     bool HasThickFrame,
-    bool HasOwner,
+    bool HasMaximizeBox,
+    bool HasVisibleOwner,
     bool IsPopup,
+    bool IsChildWindow,
     int Width,
     int Height);
 
@@ -42,20 +44,28 @@ public static class WindowEligibilityEvaluator
         "Xaml_WindowedPopupClass",
         "TaskListThumbnailWnd",
         "MultitaskingViewFrame",
-        "ForegroundStaging"
+        "ForegroundStaging",
+        "Chrome_RenderWidgetHostHWND",
+        "Intermediate D3D Window",
+        "CEF-OSC-WIDGET"
+    };
+
+    private static readonly HashSet<string> IgnoredTitles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Chrome Legacy Window",
+        "Default IME",
+        "MSCTFIME UI"
     };
 
     private static readonly HashSet<string> FloatingProcesses = new(StringComparer.OrdinalIgnoreCase)
     {
+        "AmneziaVPN",
         "Taskmgr",
         "SnippingTool",
         "ScreenClippingHost",
         "CalculatorApp",
         "LockApp",
-        "CredentialUIBroker",
-        "SearchHost",
-        "StartMenuExperienceHost",
-        "ShellExperienceHost"
+        "CredentialUIBroker"
     };
 
     private static readonly HashSet<string> IgnoredProcesses = new(StringComparer.OrdinalIgnoreCase)
@@ -70,7 +80,7 @@ public static class WindowEligibilityEvaluator
 
     public static EligibilityDecision Evaluate(WindowCandidateInfo info, HuperConfig config)
     {
-        if (!info.IsVisible || info.IsCloaked || info.IsMinimized)
+        if (!info.IsVisible || info.IsCloaked || info.IsMinimized || info.IsChildWindow)
         {
             return EligibilityDecision.Ignore;
         }
@@ -92,7 +102,7 @@ public static class WindowEligibilityEvaluator
             return EligibilityDecision.Ignore;
         }
 
-        if (string.IsNullOrWhiteSpace(info.Title))
+        if (string.IsNullOrWhiteSpace(info.Title) || IgnoredTitles.Contains(info.Title.Trim()))
         {
             return EligibilityDecision.Ignore;
         }
@@ -111,17 +121,46 @@ public static class WindowEligibilityEvaluator
             }
         }
 
+        if (MatchesFloatingAppList(info.ProcessName, info.Title, config.FloatingApps))
+        {
+            return EligibilityDecision.Float;
+        }
+
         if (FloatingProcesses.Contains(info.ProcessName))
         {
             return EligibilityDecision.Float;
         }
 
-        if (info.HasOwner || (info.IsPopup && !info.HasThickFrame) || (!info.HasThickFrame && !info.HasCaption) || info.IsTopMost)
+        if (info.HasVisibleOwner ||
+            !info.HasMaximizeBox ||
+            !info.HasThickFrame ||
+            (info.IsPopup && !info.HasThickFrame) ||
+            info.IsTopMost)
         {
             return EligibilityDecision.Float;
         }
 
         return EligibilityDecision.Tile;
+    }
+
+    public static bool MatchesFloatingAppList(string processName, string title, IReadOnlyList<string> floatingApps)
+    {
+        if (floatingApps.Count == 0)
+        {
+            return false;
+        }
+
+        foreach (string entry in floatingApps)
+        {
+            if (string.IsNullOrWhiteSpace(entry)) continue;
+            string clean = entry.Trim();
+            if (string.Equals(processName, clean, StringComparison.OrdinalIgnoreCase) ||
+                (!string.IsNullOrEmpty(title) && title.Contains(clean, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     public static int? FindRuleWorkspaceId(WindowCandidateInfo info, HuperConfig config)

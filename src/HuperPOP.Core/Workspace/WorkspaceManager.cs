@@ -2,6 +2,7 @@ using HuperPOP.Core.Config;
 using HuperPOP.Core.Layouts;
 using HuperPOP.Core.Models;
 using HuperPOP.Core.Primitives;
+using HuperPOP.Core.Rules;
 
 namespace HuperPOP.Core.Workspace;
 
@@ -37,7 +38,7 @@ public sealed class WorkspaceManager
     }
 
     public RectPx GetUsableViewport() =>
-        ViewportCalculator.ComputeUsableViewport(WorkArea, Config, dockVisible: !Config.AutoHideDock);
+        ViewportCalculator.ComputeUsableViewport(WorkArea, Config);
 
     public void UpdateConfig(HuperConfig config) => Config = config ?? throw new ArgumentNullException(nameof(config));
 
@@ -447,15 +448,67 @@ public sealed class WorkspaceManager
         if (win.Mode == WindowMode.Tiled)
         {
             win.Mode = WindowMode.Floating;
+            win.IsManuallyFloated = true;
             win.FloatingRect ??= ComputeCenteredFloatingRect(viewport);
             RemoveHwndFromColumns(ws, focused);
+            ClampWorkspaceScroll(ws);
         }
         else if (win.Mode == WindowMode.Floating)
         {
             win.Mode = WindowMode.Tiled;
+            win.IsManuallyFloated = false;
             InsertColumnRightOfFocused(ws, focused, Config.DefaultColumnWidthFraction);
             EnsureFocusedVisibleInStrip(ws);
         }
+    }
+
+    public void ApplyFloatingAppsPolicy(IReadOnlyList<string> floatingApps, IReadOnlyList<WindowRule> rules)
+    {
+        var viewport = GetUsableViewport();
+        foreach (var ws in _workspaces.Values)
+        {
+            foreach (var win in ws.Windows.Values)
+            {
+                if (win.Mode == WindowMode.Fullscreen || win.Mode == WindowMode.Scratchpad)
+                {
+                    continue;
+                }
+
+                bool matchesUserFloat = WindowEligibilityEvaluator.MatchesFloatingAppList(win.ProcessName, win.Title, floatingApps) ||
+                    rules.Any(r => r.Action == WindowRuleAction.Float &&
+                        !string.IsNullOrEmpty(r.ProcessRegex) &&
+                        System.Text.RegularExpressions.Regex.IsMatch(win.ProcessName, r.ProcessRegex, System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+
+                if (matchesUserFloat && win.Mode == WindowMode.Tiled)
+                {
+                    win.Mode = WindowMode.Floating;
+                    win.FloatingRect ??= ComputeCenteredFloatingRect(viewport);
+                    RemoveHwndFromColumns(ws, win.Hwnd);
+                }
+                else if (!matchesUserFloat && win.Mode == WindowMode.Floating && !win.IsManuallyFloated)
+                {
+                    win.Mode = WindowMode.Tiled;
+                    if (!ws.Columns.Any(c => c.WindowHandles.Contains(win.Hwnd)))
+                    {
+                        InsertColumnRightOfFocused(ws, win.Hwnd, Config.DefaultColumnWidthFraction);
+                    }
+                }
+            }
+            ClampWorkspaceScroll(ws);
+        }
+    }
+
+    public bool ConvertToFloating(nint hwnd)
+    {
+        if (!_hwndToWorkspace.TryGetValue(hwnd, out int wsId)) return false;
+        var ws = _workspaces[wsId];
+        if (!ws.Windows.TryGetValue(hwnd, out var win) || win.Mode == WindowMode.Floating) return false;
+
+        win.Mode = WindowMode.Floating;
+        win.FloatingRect ??= ComputeCenteredFloatingRect(GetUsableViewport());
+        RemoveHwndFromColumns(ws, hwnd);
+        ClampWorkspaceScroll(ws);
+        return true;
     }
 
     public void ToggleFullscreen()

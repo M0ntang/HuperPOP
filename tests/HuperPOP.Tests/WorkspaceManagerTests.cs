@@ -24,7 +24,29 @@ public sealed class WorkspaceManagerTests
 
         Assert.Equal(PlacementKind.Visible, a.Kind);
         Assert.Equal(PlacementKind.Visible, b.Kind);
-        Assert.Equal(10, b.VisibleRect.X - a.VisibleRect.Right);
+        Assert.Equal(0, b.VisibleRect.X - a.VisibleRect.Right);
+    }
+
+    [Fact]
+    public void ClosingOrFloatingSecondWindow_StretchesRemainingWindowToFullWorkArea()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "Alpha", "Code", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "Beta", "AmneziaVPN", WindowMode.Tiled, FrameInsets.Zero);
+
+        mgr.ApplyFloatingAppsPolicy(["AmneziaVPN"], []);
+        var placements = mgr.ComputeTargetPlacements();
+        var alpha = placements.Single(p => p.Hwnd == 1);
+        var beta = placements.Single(p => p.Hwnd == 2);
+
+        Assert.Equal(WorkArea, alpha.VisibleRect);
+        Assert.Equal(WindowMode.Floating, mgr.FindWindow(2)!.Mode);
+        Assert.Equal(PlacementKind.Visible, beta.Kind);
+
+        mgr.ApplyFloatingAppsPolicy([], []);
+        placements = mgr.ComputeTargetPlacements();
+        Assert.Equal(WindowMode.Tiled, mgr.FindWindow(2)!.Mode);
+        Assert.Equal(960, placements.Single(p => p.Hwnd == 1).VisibleRect.Width);
     }
 
     [Fact]

@@ -8,17 +8,18 @@ namespace HuperPOP.Tests;
 public sealed class HuperConfigTests
 {
     [Fact]
-    public void DefaultConfig_HasSensibleTwoUpScrollDefaults()
+    public void DefaultConfig_HasZeroGapsAndActiveWindowBorder()
     {
         var config = new HuperConfig();
 
-        Assert.Equal(10, config.GapsIn);
-        Assert.Equal(12, config.GapsOut);
-        Assert.Equal(56, config.DockHeightPx);
+        Assert.Equal(2, config.ConfigVersion);
+        Assert.Equal(0, config.GapsIn);
+        Assert.Equal(0, config.GapsOut);
         Assert.Equal(0.5, config.DefaultColumnWidthFraction);
         Assert.Equal(9, config.WorkspaceCount);
         Assert.Equal(AnimationMode.Spring, config.AnimationMode);
-        Assert.True(config.EnableGradientBorderOverlay);
+        Assert.True(config.EnableActiveWindowBorder);
+        Assert.NotNull(config.FloatingApps);
     }
 
     [Fact]
@@ -26,9 +27,9 @@ public sealed class HuperConfigTests
     {
         var original = new HuperConfig
         {
-            GapsIn = 14,
-            GapsOut = 16,
-            AutoHideDock = true,
+            GapsIn = 6,
+            GapsOut = 8,
+            FloatingApps = ["AmneziaVPN", "Telegram"],
             WindowRules =
             [
                 new WindowRule("Telegram", null, null, WindowRuleAction.Float, WorkspaceId: 2)
@@ -39,8 +40,8 @@ public sealed class HuperConfigTests
         var loaded = JsonSerializer.Deserialize<HuperConfig>(json);
 
         Assert.NotNull(loaded);
-        Assert.Equal(14, loaded.GapsIn);
-        Assert.True(loaded.AutoHideDock);
+        Assert.Equal(6, loaded.GapsIn);
+        Assert.Equal(["AmneziaVPN", "Telegram"], loaded.FloatingApps);
         Assert.Single(loaded.WindowRules);
         Assert.Equal(WindowRuleAction.Float, loaded.WindowRules[0].Action);
         Assert.Equal(2, loaded.WindowRules[0].WorkspaceId);

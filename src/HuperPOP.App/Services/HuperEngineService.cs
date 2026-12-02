@@ -38,6 +38,7 @@ public sealed partial class HuperEngineService : IDisposable
     private readonly WindowPositioner _positioner = new();
     private readonly WindowRescueGuard _rescueGuard = new();
     private readonly Dictionary<nint, ImageSource?> _iconCache = [];
+    private readonly HashSet<nint> _uipiIgnoredHwnds = [];
     private readonly AutoResetEvent _wakeFrameLoop = new(false);
     private readonly object _sync = new();
 
@@ -45,7 +46,9 @@ public sealed partial class HuperEngineService : IDisposable
     private LowLevelInputService? _inputService;
     private NamedPipeIpcServer? _ipcServer;
     private Thread? _frameThread;
+    private Timer? _reconcileTimer;
     private volatile bool _running;
+    private volatile bool _layoutDirty;
     private nint? _lastStyledFocusHwnd;
     private nint _dragHwnd;
     private RectPx _dragStartRect;
@@ -54,14 +57,15 @@ public sealed partial class HuperEngineService : IDisposable
     private FluentThemeColors _theme;
     private string? _conflictingWm;
 
-    public event Action<DockUiSnapshot>? SnapshotUpdated;
-    public event Action<RectPx?>? FocusedBorderChanged;
+    public event Action? StateChanged;
     public event Action? ToggleLauncherRequested;
     public event Action? ToggleOverviewRequested;
+    public event Action? ToggleMenuRequested;
     public event Action? ExitRequested;
 
     public HuperConfig Config => _configService.Current;
     public FluentThemeColors Theme => _theme;
+    public string? ConflictingWmName => _conflictingWm;
 
     public HuperEngineService(StartupOptions options, ConfigService configService)
     {
@@ -72,8 +76,7 @@ public sealed partial class HuperEngineService : IDisposable
         _workspace = new WorkspaceManager(configService.Current, mon.WorkArea, mon.Bounds);
         _theme = DwmFluentStyler.ReadSystemTheme(
             configService.Current.UseSystemAccentColor,
-            configService.Current.CustomAccentHex,
-            configService.Current.SecondaryAccentHex);
+            configService.Current.CustomAccentHex);
 
         _configService.ConfigChanged += OnConfigChanged;
     }
@@ -111,15 +114,8 @@ public sealed partial class HuperEngineService : IDisposable
         };
         _frameThread.Start();
 
-        NotifyUiSnapshot();
-    }
-
-    public DockUiSnapshot GetCurrentSnapshot()
-    {
-        lock (_sync)
-        {
-            return BuildSnapshotLocked();
-        }
+        _reconcileTimer = new Timer(_ => ReconcileDesktopState(), null, 1000, 1000);
+        StateChanged?.Invoke();
     }
 
     public void RefreshTheme()
@@ -128,11 +124,10 @@ public sealed partial class HuperEngineService : IDisposable
         {
             _theme = DwmFluentStyler.ReadSystemTheme(
                 Config.UseSystemAccentColor,
-                Config.CustomAccentHex,
-                Config.SecondaryAccentHex);
+                Config.CustomAccentHex);
             ApplyFocusStylingLocked(_workspace.GetFocusedHwnd());
         }
-        NotifyUiSnapshot();
+        StateChanged?.Invoke();
     }
 
     public void DispatchCommand(InputCommand cmd) => OnInputCommand(cmd);
@@ -145,10 +140,8 @@ public sealed partial class HuperEngineService : IDisposable
             ScheduleLayoutSyncLocked(immediate: false);
         }
         WindowPositioner.BringWindowToFront(hwnd);
-        NotifyUiSnapshot();
+        StateChanged?.Invoke();
     }
-
-    public void CloseWindow(nint hwnd) => WindowPositioner.CloseWindowGracefully(hwnd);
 
     public void ClearConflictBanner()
     {
@@ -156,7 +149,7 @@ public sealed partial class HuperEngineService : IDisposable
         {
             _conflictingWm = null;
         }
-        NotifyUiSnapshot();
+        StateChanged?.Invoke();
     }
 
     public void SetScrollAbsolute(double targetX)
@@ -166,7 +159,7 @@ public sealed partial class HuperEngineService : IDisposable
             _workspace.SetStripScrollAbsolute(targetX);
             ScheduleLayoutSyncLocked(immediate: true);
         }
-        NotifyUiSnapshot();
+        StateChanged?.Invoke();
     }
 
     public void RescanWindows()
@@ -176,7 +169,66 @@ public sealed partial class HuperEngineService : IDisposable
             ScanAndAdoptInitialWindowsLocked();
             ScheduleLayoutSyncLocked(immediate: false);
         }
-        NotifyUiSnapshot();
+        StateChanged?.Invoke();
+    }
+
+    private void ReconcileDesktopState()
+    {
+        if (!_running) return;
+        bool changed = false;
+        lock (_sync)
+        {
+            // Refresh display work area in case taskbar auto-hide or monitor changed
+            var mon = DisplayMonitorService.GetPrimaryMonitor();
+            if (mon.WorkArea != _workspace.WorkArea || mon.Bounds != _workspace.MonitorBounds)
+            {
+                _workspace.UpdateDisplayBounds(mon.WorkArea, mon.Bounds);
+                changed = true;
+            }
+
+            // Purge windows that became invalid, minimized, cloaked, or hidden externally
+            var toRemove = new List<nint>();
+            foreach (var ws in _workspace.AllWorkspaces)
+            {
+                foreach (var hwnd in ws.Windows.Keys)
+                {
+                    if (!User32.IsWindow(hwnd) || User32.IsIconic(hwnd) || !User32.IsWindowVisible(hwnd))
+                    {
+                        toRemove.Add(hwnd);
+                    }
+                    else if (DwmApi.DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                    {
+                        toRemove.Add(hwnd);
+                    }
+                }
+            }
+            foreach (nint h in toRemove)
+            {
+                if (_workspace.RemoveWindow(h))
+                {
+                    _animator.RemoveWindow(h);
+                    _positioner.InvalidateCache(h);
+                    _iconCache.Remove(h);
+                    changed = true;
+                }
+            }
+
+            // Adopt any newly eligible windows that appeared without a hook trigger
+            if (ScanAndAdoptInitialWindowsLocked() > 0)
+            {
+                changed = true;
+            }
+
+            if (changed)
+            {
+                ScheduleLayoutSyncLocked(immediate: false);
+            }
+        }
+
+        if (changed)
+        {
+            StateChanged?.Invoke();
+        }
     }
 
     private void ScanAndAdoptInitialWindows()
@@ -188,28 +240,16 @@ public sealed partial class HuperEngineService : IDisposable
         }
     }
 
-    private void ScanAndAdoptInitialWindowsLocked()
+    private int ScanAndAdoptInitialWindowsLocked()
     {
+        int adopted = 0;
         var candidates = WindowScanner.EnumerateCandidateWindows().Reverse();
         foreach (var candidate in candidates)
         {
-            if (_workspace.ContainsWindow(candidate.Hwnd)) continue;
-
-            var decision = WindowEligibilityEvaluator.Evaluate(candidate, Config);
-            if (decision == EligibilityDecision.Ignore) continue;
-
-            var mode = decision switch
+            if (TryAdoptCandidateLocked(candidate))
             {
-                EligibilityDecision.Float => WindowMode.Floating,
-                EligibilityDecision.Fullscreen => WindowMode.Fullscreen,
-                _ => WindowMode.Tiled
-            };
-
-            int? ruleWs = WindowEligibilityEvaluator.FindRuleWorkspaceId(candidate, Config);
-            var insets = WindowPositioner.QueryExtendedFrameDelta(candidate.Hwnd);
-            var curRect = WindowPositioner.QueryVisibleBounds(candidate.Hwnd);
-            _workspace.AdoptWindow(candidate.Hwnd, candidate.Title, candidate.ProcessName, mode, insets, ruleWs, curRect);
-            EnsureIconCached(candidate.Hwnd);
+                adopted++;
+            }
         }
 
         nint fg = User32.GetForegroundWindow();
@@ -217,6 +257,56 @@ public sealed partial class HuperEngineService : IDisposable
         {
             _workspace.SetFocus(fg);
         }
+
+        return adopted;
+    }
+
+    private bool TryAdoptWindowLocked(nint hwnd)
+    {
+        if (_workspace.ContainsWindow(hwnd) || _uipiIgnoredHwnds.Contains(hwnd))
+        {
+            return false;
+        }
+
+        if (!WindowScanner.TryGetCandidateInfo(hwnd, out var info))
+        {
+            return false;
+        }
+
+        return TryAdoptCandidateLocked(info);
+    }
+
+    private bool TryAdoptCandidateLocked(WindowCandidateInfo info)
+    {
+        if (_workspace.ContainsWindow(info.Hwnd) || _uipiIgnoredHwnds.Contains(info.Hwnd))
+        {
+            return false;
+        }
+
+        var decision = WindowEligibilityEvaluator.Evaluate(info, Config);
+        if (decision == EligibilityDecision.Ignore)
+        {
+            return false;
+        }
+
+        var mode = decision switch
+        {
+            EligibilityDecision.Float => WindowMode.Floating,
+            EligibilityDecision.Fullscreen => WindowMode.Fullscreen,
+            _ => WindowMode.Tiled
+        };
+
+        int? ruleWs = WindowEligibilityEvaluator.FindRuleWorkspaceId(info, Config);
+        if (mode == WindowMode.Tiled && User32.IsZoomed(info.Hwnd))
+        {
+            User32.ShowWindow(info.Hwnd, Win32Constants.SW_RESTORE);
+        }
+
+        var insets = WindowPositioner.QueryExtendedFrameDelta(info.Hwnd);
+        var curRect = WindowPositioner.QueryVisibleBounds(info.Hwnd);
+        _workspace.AdoptWindow(info.Hwnd, info.Title, info.ProcessName, mode, insets, ruleWs, curRect);
+        EnsureIconCached(info.Hwnd);
+        return true;
     }
 
     private void OnWindowLifecycleEvent(WindowLifecycleEvent ev)
@@ -228,25 +318,10 @@ public sealed partial class HuperEngineService : IDisposable
             {
                 case WindowLifecycleEventKind.ShownOrCreated:
                 case WindowLifecycleEventKind.Restored:
-                    if (!_workspace.ContainsWindow(ev.Hwnd) && WindowScanner.TryGetCandidateInfo(ev.Hwnd, out var info))
+                    if (TryAdoptWindowLocked(ev.Hwnd))
                     {
-                        var decision = WindowEligibilityEvaluator.Evaluate(info, Config);
-                        if (decision != EligibilityDecision.Ignore)
-                        {
-                            var mode = decision switch
-                            {
-                                EligibilityDecision.Float => WindowMode.Floating,
-                                EligibilityDecision.Fullscreen => WindowMode.Fullscreen,
-                                _ => WindowMode.Tiled
-                            };
-                            int? ruleWs = WindowEligibilityEvaluator.FindRuleWorkspaceId(info, Config);
-                            var insets = WindowPositioner.QueryExtendedFrameDelta(ev.Hwnd);
-                            var curRect = WindowPositioner.QueryVisibleBounds(ev.Hwnd);
-                            _workspace.AdoptWindow(ev.Hwnd, info.Title, info.ProcessName, mode, insets, ruleWs, curRect);
-                            EnsureIconCached(ev.Hwnd);
-                            ScheduleLayoutSyncLocked(immediate: false);
-                            changed = true;
-                        }
+                        ScheduleLayoutSyncLocked(immediate: false);
+                        changed = true;
                     }
                     break;
 
@@ -269,6 +344,12 @@ public sealed partial class HuperEngineService : IDisposable
                         ScheduleLayoutSyncLocked(immediate: false);
                         changed = true;
                     }
+                    else if (TryAdoptWindowLocked(ev.Hwnd))
+                    {
+                        _workspace.SetFocus(ev.Hwnd);
+                        ScheduleLayoutSyncLocked(immediate: false);
+                        changed = true;
+                    }
                     break;
 
                 case WindowLifecycleEventKind.TitleChanged:
@@ -280,6 +361,11 @@ public sealed partial class HuperEngineService : IDisposable
                             mw.Title = title;
                             changed = true;
                         }
+                    }
+                    else if (TryAdoptWindowLocked(ev.Hwnd))
+                    {
+                        ScheduleLayoutSyncLocked(immediate: false);
+                        changed = true;
                     }
                     break;
 
@@ -298,7 +384,7 @@ public sealed partial class HuperEngineService : IDisposable
 
         if (changed)
         {
-            NotifyUiSnapshot();
+            StateChanged?.Invoke();
         }
     }
 
@@ -312,6 +398,11 @@ public sealed partial class HuperEngineService : IDisposable
         if (cmd.Kind == InputCommandKind.ToggleOverview)
         {
             ToggleOverviewRequested?.Invoke();
+            return;
+        }
+        if (cmd.Kind == InputCommandKind.ToggleMenu)
+        {
+            ToggleMenuRequested?.Invoke();
             return;
         }
         if (cmd.Kind == InputCommandKind.LaunchTerminal)
@@ -331,13 +422,12 @@ public sealed partial class HuperEngineService : IDisposable
 
         lock (_sync)
         {
-            var ws = _workspace.ActiveWorkspace;
             switch (cmd.Kind)
             {
                 case InputCommandKind.SwitchWorkspace:
                     _workspace.SwitchWorkspace(cmd.IntArg);
                     focusToBringFront = _workspace.GetFocusedHwnd();
-                    immediate = true; // Instant crisp workspace switch avoids intermediate flicker
+                    immediate = true;
                     break;
                 case InputCommandKind.MoveToWorkspace:
                     _workspace.MoveFocusedToWorkspace(cmd.IntArg);
@@ -392,7 +482,7 @@ public sealed partial class HuperEngineService : IDisposable
                     closeTarget = _workspace.GetFocusedHwnd();
                     break;
                 case InputCommandKind.DragBegin:
-                    BeginDragLocked((int)cmd.DoubleX, (int)cmd.DoubleY, cmd.DragMode);
+                    BeginDragLocked((int)cmd.DoubleX, (int)cmd.DoubleY);
                     break;
                 case InputCommandKind.DragDelta:
                     ApplyDragDeltaLocked((int)cmd.DoubleX, (int)cmd.DoubleY, cmd.DragMode);
@@ -415,10 +505,10 @@ public sealed partial class HuperEngineService : IDisposable
             WindowPositioner.BringWindowToFront(fh);
         }
 
-        NotifyUiSnapshot();
+        StateChanged?.Invoke();
     }
 
-    private void BeginDragLocked(int cursorX, int cursorY, DragMode mode)
+    private void BeginDragLocked(int cursorX, int cursorY)
     {
         _dragAccumX = 0;
         _dragAccumY = 0;
@@ -454,28 +544,18 @@ public sealed partial class HuperEngineService : IDisposable
         if (win.Mode == WindowMode.Floating)
         {
             var r = win.FloatingRect ?? _dragStartRect;
-            if (mode == DragMode.MoveOrSwap)
-            {
-                win.FloatingRect = new RectPx(r.X + dx, r.Y + dy, r.Width, r.Height);
-            }
-            else
-            {
-                win.FloatingRect = new RectPx(r.X, r.Y, Math.Max(260, r.Width + dx), Math.Max(180, r.Height + dy));
-            }
+            win.FloatingRect = mode == DragMode.MoveOrSwap
+                ? new RectPx(r.X + dx, r.Y + dy, r.Width, r.Height)
+                : new RectPx(r.X, r.Y, Math.Max(260, r.Width + dx), Math.Max(180, r.Height + dy));
             return;
         }
 
         if (_workspace.ActiveWorkspace.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D)
         {
             var wr = win.CanvasWorldRect ?? _dragStartRect;
-            if (mode == DragMode.MoveOrSwap)
-            {
-                win.CanvasWorldRect = new RectPx(wr.X + dx, wr.Y + dy, wr.Width, wr.Height);
-            }
-            else
-            {
-                win.CanvasWorldRect = new RectPx(wr.X, wr.Y, Math.Max(300, wr.Width + dx), Math.Max(200, wr.Height + dy));
-            }
+            win.CanvasWorldRect = mode == DragMode.MoveOrSwap
+                ? new RectPx(wr.X + dx, wr.Y + dy, wr.Width, wr.Height)
+                : new RectPx(wr.X, wr.Y, Math.Max(300, wr.Width + dx), Math.Max(200, wr.Height + dy));
             return;
         }
 
@@ -514,9 +594,11 @@ public sealed partial class HuperEngineService : IDisposable
     private void ScheduleLayoutSyncLocked(bool immediate)
     {
         var active = _workspace.ActiveWorkspace;
-        _animator.SetScrollTarget(active.Id, active.TargetScrollX, active.TargetScrollY, immediate || Config.AnimationMode == AnimationMode.Instant);
+        bool instant = immediate || Config.AnimationMode == AnimationMode.Instant;
+        _animator.SetScrollTarget(active.Id, active.TargetScrollX, active.TargetScrollY, instant);
+        _layoutDirty = true;
 
-        if (immediate || Config.AnimationMode == AnimationMode.Instant)
+        if (instant)
         {
             ApplyAnimatedStepLocked(0.0, forceImmediate: true);
         }
@@ -533,13 +615,13 @@ public sealed partial class HuperEngineService : IDisposable
 
         while (_running)
         {
-            bool animating;
+            bool shouldTick;
             lock (_sync)
             {
-                animating = _animator.IsAnimating;
+                shouldTick = _layoutDirty || _animator.IsAnimating;
             }
 
-            if (!animating)
+            if (!shouldTick)
             {
                 _wakeFrameLoop.WaitOne(250);
                 lastSec = sw.Elapsed.TotalSeconds;
@@ -560,28 +642,88 @@ public sealed partial class HuperEngineService : IDisposable
 
     private void ApplyAnimatedStepLocked(double dt, bool forceImmediate)
     {
-        _animator.Step(dt, forceImmediate ? AnimationMode.Instant : Config.AnimationMode, Config.SpringStiffness, Config.SpringDamping);
-
+        _layoutDirty = false;
         var active = _workspace.ActiveWorkspace;
+        bool instant = forceImmediate || Config.AnimationMode == AnimationMode.Instant;
+        bool isScrolling = Math.Abs(active.ScrollX - active.TargetScrollX) > 0.5 ||
+                           Math.Abs(active.ScrollY - active.TargetScrollY) > 0.5;
+
+        var viewport = _workspace.GetUsableViewport();
+        var targets = ComputeLiveFramePlacementsLocked(active, viewport, useTargetScroll: false);
+        foreach (var cmd in targets)
+        {
+            bool snapWindow = instant || isScrolling || cmd.Kind == PlacementKind.ParkedOffScreen;
+            _animator.SetWindowTarget(cmd.Hwnd, cmd.VisibleRect, snapWindow);
+        }
+
+        _animator.Step(dt, instant ? AnimationMode.Instant : Config.AnimationMode, Config.SpringStiffness, Config.SpringDamping);
+
         var (animX, animY) = _animator.GetScroll(active.Id);
         active.ScrollX = animX;
         active.ScrollY = animY;
 
-        var viewport = _workspace.GetUsableViewport();
-        var commands = ComputeLiveFramePlacementsLocked(active, viewport);
+        var frameCommands = ComputeLiveFramePlacementsLocked(active, viewport, useTargetScroll: false);
+        var finalCommands = new List<WindowPlacementCommand>(frameCommands.Count);
+        foreach (var cmd in frameCommands)
+        {
+            var animRect = (!instant && !isScrolling && cmd.Kind != PlacementKind.ParkedOffScreen && _animator.GetWindowCurrentRect(cmd.Hwnd) is { } r)
+                ? r
+                : cmd.VisibleRect;
+            finalCommands.Add(cmd with { VisibleRect = animRect });
+        }
 
-        _positioner.ApplyPlacements(commands);
-        _rescueGuard.RecordTrackedHwnds(commands.Select(c => c.Hwnd));
+        var applyResult = _positioner.ApplyPlacements(finalCommands);
+        _rescueGuard.RecordTrackedHwnds(finalCommands.Select(c => c.Hwnd));
 
-        nint? focused = _workspace.GetFocusedHwnd();
-        ApplyFocusStylingLocked(focused);
+        foreach (var (hwnd, insets) in applyResult.UpdatedInsets)
+        {
+            if (_workspace.FindWindow(hwnd) is { } w)
+            {
+                w.FrameInsets = insets;
+            }
+        }
 
-        var focusedCmd = focused is nint fh ? commands.FirstOrDefault(c => c.Hwnd == fh && c.Kind != PlacementKind.ParkedOffScreen) : null;
-        FocusedBorderChanged?.Invoke(focusedCmd?.VisibleRect);
+        bool reLayoutNeeded = false;
+        foreach (nint deniedHwnd in applyResult.AccessDeniedHwnds)
+        {
+            _uipiIgnoredHwnds.Add(deniedHwnd);
+            if (_workspace.RemoveWindow(deniedHwnd))
+            {
+                _animator.RemoveWindow(deniedHwnd);
+                reLayoutNeeded = true;
+            }
+        }
+
+        foreach (nint fixedHwnd in applyResult.UnresizableHwnds)
+        {
+            if (_workspace.ConvertToFloating(fixedHwnd))
+            {
+                reLayoutNeeded = true;
+            }
+        }
+
+        if (reLayoutNeeded)
+        {
+            _layoutDirty = true;
+            _wakeFrameLoop.Set();
+        }
+
+        ApplyFocusStylingLocked(_workspace.GetFocusedHwnd());
     }
 
-    private IReadOnlyList<WindowPlacementCommand> ComputeLiveFramePlacementsLocked(WorkspaceState active, RectPx viewport)
+    private IReadOnlyList<WindowPlacementCommand> ComputeLiveFramePlacementsLocked(
+        WorkspaceState active,
+        RectPx viewport,
+        bool useTargetScroll)
     {
+        double savedX = active.ScrollX;
+        double savedY = active.ScrollY;
+        if (useTargetScroll)
+        {
+            active.ScrollX = active.TargetScrollX;
+            active.ScrollY = active.TargetScrollY;
+        }
+
         var list = new List<WindowPlacementCommand>();
         foreach (var ws in _workspace.AllWorkspaces)
         {
@@ -648,6 +790,8 @@ public sealed partial class HuperEngineService : IDisposable
             }
         }
 
+        active.ScrollX = savedX;
+        active.ScrollY = savedY;
         return list;
     }
 
@@ -655,12 +799,15 @@ public sealed partial class HuperEngineService : IDisposable
     {
         if (_lastStyledFocusHwnd is nint prev && prev != 0 && prev != focusedHwnd)
         {
-            DwmFluentStyler.SetWindowBorderColor(prev, _theme.UnfocusedBorderColorRef);
+            DwmFluentStyler.ResetWindowBorderColor(prev);
         }
 
         if (focusedHwnd is nint curr && curr != 0)
         {
-            DwmFluentStyler.SetWindowBorderColor(curr, _theme.FocusBorderColorRef);
+            uint colorRef = Config.EnableActiveWindowBorder
+                ? _theme.FocusBorderColorRef
+                : Win32Constants.DWMWA_COLOR_DEFAULT;
+            DwmFluentStyler.SetWindowBorderColor(curr, colorRef);
         }
         _lastStyledFocusHwnd = focusedHwnd;
     }
@@ -678,25 +825,17 @@ public sealed partial class HuperEngineService : IDisposable
         lock (_sync)
         {
             _workspace.UpdateConfig(cfg);
-            _theme = DwmFluentStyler.ReadSystemTheme(cfg.UseSystemAccentColor, cfg.CustomAccentHex, cfg.SecondaryAccentHex);
+            _workspace.ApplyFloatingAppsPolicy(cfg.FloatingApps, cfg.WindowRules);
+            _theme = DwmFluentStyler.ReadSystemTheme(cfg.UseSystemAccentColor, cfg.CustomAccentHex);
             ScheduleLayoutSyncLocked(immediate: false);
         }
-        NotifyUiSnapshot();
-    }
-
-    private void NotifyUiSnapshot()
-    {
-        DockUiSnapshot snap;
-        lock (_sync)
-        {
-            snap = BuildSnapshotLocked();
-        }
-        SnapshotUpdated?.Invoke(snap);
+        StateChanged?.Invoke();
     }
 
     public void Dispose()
     {
         _running = false;
+        _reconcileTimer?.Dispose();
         _wakeFrameLoop.Set();
         _frameThread?.Join(1000);
         _configService.ConfigChanged -= OnConfigChanged;

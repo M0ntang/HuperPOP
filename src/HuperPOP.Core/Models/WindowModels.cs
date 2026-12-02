@@ -35,6 +35,7 @@ public sealed class ManagedWindow
     public WindowMode PreFullscreenMode { get; set; } = WindowMode.Tiled;
     public FrameInsets FrameInsets { get; set; }
     public bool IsPinned { get; set; }
+    public bool IsManuallyFloated { get; set; }
     public RectPx? FloatingRect { get; set; }
     public RectPx? CanvasWorldRect { get; set; }
     public RectPx? LastVisibleRect { get; set; }

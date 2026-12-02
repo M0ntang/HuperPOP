@@ -8,24 +8,21 @@ namespace HuperPOP.Win32.Appearance;
 public sealed record FluentThemeColors(
     bool IsDarkMode,
     Color AccentColor,
-    Color SecondaryAccentColor,
     uint FocusBorderColorRef,
     uint UnfocusedBorderColorRef);
 
 /// <summary>
 /// Integrates Windows 11 Fluent Design (DWM Acrylic backdrop, rounded corners, dark/light theme,
-/// system AccentColor sync, and native DWMWA_BORDER_COLOR on managed windows).
+/// system AccentColor sync, and crisp native DWMWA_BORDER_COLOR on the focused window).
 /// </summary>
 public static class DwmFluentStyler
 {
     public static FluentThemeColors ReadSystemTheme(
         bool useSystemAccent,
-        string customAccentHex,
-        string secondaryAccentHex)
+        string customAccentHex)
     {
         bool isDark = true;
         Color accent = ParseHexColor(customAccentHex, Color.FromRgb(0x60, 0xCD, 0xFF));
-        Color secondary = ParseHexColor(secondaryAccentHex, Color.FromRgb(0xA7, 0x8B, 0xFA));
 
         try
         {
@@ -54,8 +51,7 @@ public static class DwmFluentStyler
         }
 
         uint focusRef = ToColorRef(accent);
-        uint unfocusedRef = isDark ? 0x00444444u : 0x00CCCCCCu;
-        return new FluentThemeColors(isDark, accent, secondary, focusRef, unfocusedRef);
+        return new FluentThemeColors(isDark, accent, focusRef, Win32Constants.DWMWA_COLOR_DEFAULT);
     }
 
     public static void ApplyFluentAcrylicWindow(nint hwnd, bool isDark, uint? borderColorRef = null)

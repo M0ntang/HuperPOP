@@ -131,7 +131,10 @@ public sealed partial class HuperEngineService
                     else _workspace.SetLayoutMode(WorkspaceLayoutKind.ScrollStrip);
                     ScheduleLayoutSyncLocked(immediate: true);
                 }
-                NotifyUiSnapshot();
+                StateChanged?.Invoke();
+                break;
+            case "menu":
+                ToggleMenuRequested?.Invoke();
                 break;
             case "colwidth":
                 OnInputCommand(new InputCommand(InputCommandKind.CycleColumnWidth));

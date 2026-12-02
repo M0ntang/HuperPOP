@@ -6,17 +6,13 @@ namespace HuperPOP.Core.Layouts;
 
 public static class ViewportCalculator
 {
-    public static RectPx ComputeUsableViewport(RectPx workArea, HuperConfig config, bool dockVisible)
+    public static RectPx ComputeUsableViewport(RectPx workArea, HuperConfig config)
     {
-        int bottomReserve = dockVisible
-            ? config.DockHeightPx + config.DockBottomMarginPx + config.GapsOut
-            : config.GapsOut;
-
         return workArea.Deflate(
             config.GapsOut,
             config.GapsOut,
             config.GapsOut,
-            bottomReserve);
+            config.GapsOut);
     }
 
     public static RectPx ComputeParkRect(RectPx workArea, RectPx monitorBounds, RectPx? currentRect = null)

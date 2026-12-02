@@ -73,6 +73,12 @@ public static class User32
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool EndDeferWindowPos(nint hWinPosInfo);
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern nint FindWindowExW(nint hWndParent, nint hWndChildAfter, string? lpszClass, string? lpszWindow);
+
+    [DllImport("user32.dll")]
+    public static extern bool ShowWindow(nint hwnd, int nCmdShow);
+
     [DllImport("user32.dll")]
     public static extern bool ShowWindowAsync(nint hwnd, int nCmdShow);
 

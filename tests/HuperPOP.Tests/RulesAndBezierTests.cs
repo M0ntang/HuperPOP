@@ -23,7 +23,7 @@ public sealed class RulesAndBezierTests
 
         var info = new WindowCandidateInfo(
             1, "Discord", "Chrome_WidgetWin_1", "Discord",
-            true, false, false, false, false, true, true, false, false, 1000, 700);
+            true, false, false, false, false, true, true, true, false, false, false, 1000, 700);
 
         Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(info, config));
         Assert.Equal(4, WindowEligibilityEvaluator.FindRuleWorkspaceId(info, config));

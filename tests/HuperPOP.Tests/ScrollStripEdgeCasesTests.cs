@@ -13,13 +13,11 @@ public sealed class ScrollStripEdgeCasesTests
     private static readonly RectPx MonitorBounds = new(0, 0, 1920, 1080);
 
     [Fact]
-    public void AutoHideDock_ReclaimsDockHeightIntoViewport()
+    public void ComputeUsableViewport_UsesFullWorkAreaWithoutDockReservation()
     {
-        var config = new HuperConfig { GapsOut = 12, DockHeightPx = 56, DockBottomMarginPx = 10 };
-        var visible = ViewportCalculator.ComputeUsableViewport(WorkArea, config, dockVisible: true);
-        var hidden = ViewportCalculator.ComputeUsableViewport(WorkArea, config, dockVisible: false);
-
-        Assert.Equal(56 + 10, hidden.Height - visible.Height);
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
+        Assert.Equal(WorkArea, viewport);
     }
 
     [Fact]
@@ -37,7 +35,7 @@ public sealed class ScrollStripEdgeCasesTests
 
         mgr.ScrollStripByPixels(99999);
         double maxScroll = ScrollStripLayoutEngine.ComputeMaxScrollX(mgr.GetWorkspace(1),
-            ViewportCalculator.ComputeUsableViewport(WorkArea, config, true), config);
+            ViewportCalculator.ComputeUsableViewport(WorkArea, config), config);
         Assert.Equal(maxScroll, mgr.GetWorkspace(1).TargetScrollX);
         Assert.True(maxScroll > 0);
     }

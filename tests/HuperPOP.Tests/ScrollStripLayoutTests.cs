@@ -12,12 +12,26 @@ public sealed class ScrollStripLayoutTests
     private static readonly RectPx MonitorBounds = new(0, 0, 1920, 1080);
 
     [Fact]
-    public void TwoWindows_DefaultHalfFraction_FitSideBySideWithExactGap()
+    public void SingleWindow_StretchesFullWorkArea_ZeroGaps()
     {
-        var config = new HuperConfig { GapsIn = 10, GapsOut = 12, DockHeightPx = 56, DockBottomMarginPx = 10 };
-        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config, dockVisible: true);
-        // Width = 1920 - 24 = 1896. Bottom reserves 56 + 10 + 12 = 78, Top = 12 => Height = 1028 - 90 = 938
-        Assert.Equal(new RectPx(12, 12, 1896, 938), viewport);
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
+        Assert.Equal(WorkArea, viewport);
+
+        var ws = CreateWorkspaceWithWindows(1);
+        var placements = ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, config);
+
+        Assert.Single(placements);
+        Assert.Equal(WorkArea, placements[0].VisibleRect);
+        Assert.Equal(PlacementKind.Visible, placements[0].Kind);
+    }
+
+    [Fact]
+    public void TwoWindows_ZeroGaps_FitSideBySideWithExactEdgeTouch()
+    {
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
+        Assert.Equal(WorkArea, viewport);
 
         var ws = CreateWorkspaceWithWindows(1, 2);
         var placements = ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, config);
@@ -26,24 +40,20 @@ public sealed class ScrollStripLayoutTests
         var left = placements[0].VisibleRect;
         var right = placements[1].VisibleRect;
 
-        Assert.Equal(12, left.X);
-        Assert.Equal(12, left.Y);
-        Assert.Equal(938, left.Height);
-        Assert.Equal(right.Y, left.Y);
-        Assert.Equal(right.Height, left.Height);
-        Assert.Equal(config.GapsIn, right.X - left.Right);
-        Assert.Equal(viewport.Right, right.Right);
+        Assert.Equal(new RectPx(0, 0, 960, 1028), left);
+        Assert.Equal(new RectPx(960, 0, 960, 1028), right);
+        Assert.Equal(left.Right, right.X);
         Assert.False(left.Intersects(right));
     }
 
     [Fact]
-    public void OddViewportWidth_TwoHalfColumns_HaveZeroRoundingSeam()
+    public void TwoWindows_WithCustomGaps_FitSideBySideWithExactGap()
     {
-        var config = new HuperConfig { GapsIn = 10, GapsOut = 12, DockHeightPx = 56, DockBottomMarginPx = 10 };
-        var oddWorkArea = new RectPx(0, 0, 1921, 1028);
-        var viewport = ViewportCalculator.ComputeUsableViewport(oddWorkArea, config, dockVisible: true);
-        var ws = CreateWorkspaceWithWindows(1, 2);
+        var config = new HuperConfig { GapsIn = 10, GapsOut = 12 };
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
+        Assert.Equal(new RectPx(12, 12, 1896, 1004), viewport);
 
+        var ws = CreateWorkspaceWithWindows(1, 2);
         var placements = ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, config);
 
         var left = placements[0].VisibleRect;
@@ -53,19 +63,34 @@ public sealed class ScrollStripLayoutTests
     }
 
     [Fact]
+    public void OddViewportWidth_TwoHalfColumns_HaveZeroRoundingSeam()
+    {
+        var config = new HuperConfig();
+        var oddWorkArea = new RectPx(0, 0, 1921, 1028);
+        var viewport = ViewportCalculator.ComputeUsableViewport(oddWorkArea, config);
+        var ws = CreateWorkspaceWithWindows(1, 2);
+
+        var placements = ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, config);
+
+        var left = placements[0].VisibleRect;
+        var right = placements[1].VisibleRect;
+        Assert.Equal(0, right.X - left.Right);
+        Assert.Equal(viewport.Right, right.Right);
+    }
+
+    [Fact]
     public void FourWindows_ExtendsInfinitelyBeyondViewport_AndScrollsCleanly()
     {
-        var config = new HuperConfig { GapsIn = 10, GapsOut = 12, DockHeightPx = 56, DockBottomMarginPx = 10 };
-        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config, dockVisible: true);
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
         var ws = CreateWorkspaceWithWindows(1, 2, 3, 4);
 
         var initial = ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, config);
         Assert.Equal(4, initial.Count);
-        Assert.True(initial[2].VisibleRect.X > viewport.Right);
+        Assert.True(initial[2].VisibleRect.X >= viewport.Right);
         Assert.Equal(PlacementKind.EdgeSlide, initial[2].Kind);
         Assert.Equal(PlacementKind.ParkedOffScreen, initial[3].Kind);
 
-        // Scroll right by one column + gap
         double colStep = initial[1].VisibleRect.X - initial[0].VisibleRect.X;
         ws.TargetScrollX = ScrollStripLayoutEngine.ClampScrollX(colStep, ws, viewport, config);
         ws.ScrollX = ws.TargetScrollX;
@@ -80,8 +105,8 @@ public sealed class ScrollStripLayoutTests
     [Fact]
     public void StackedColumn_SplitsHeightEvenlyAcrossWindowsInColumn()
     {
-        var config = new HuperConfig { GapsIn = 10, GapsOut = 12, DockHeightPx = 56, DockBottomMarginPx = 10 };
-        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config, dockVisible: true);
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
         var ws = CreateWorkspaceWithWindows(1, 2);
         ws.Columns[0].WindowHandles.Add(99);
         ws.Windows[99] = new ManagedWindow(99, "Stacked", "App", WindowMode.Tiled, FrameInsets.Zero);
@@ -92,7 +117,7 @@ public sealed class ScrollStripLayoutTests
 
         Assert.Equal(top.X, bottom.X);
         Assert.Equal(top.Width, bottom.Width);
-        Assert.Equal(config.GapsIn, bottom.Y - top.Bottom);
+        Assert.Equal(0, bottom.Y - top.Bottom);
         Assert.Equal(viewport.Bottom, bottom.Bottom);
     }
 
@@ -100,7 +125,7 @@ public sealed class ScrollStripLayoutTests
     public void EnsureColumnVisible_ScrollsMinimalDistanceToRevealTargetColumn()
     {
         var config = new HuperConfig();
-        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config, dockVisible: true);
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
         var ws = CreateWorkspaceWithWindows(1, 2, 3, 4);
 
         double newScroll = ScrollStripLayoutEngine.ComputeScrollXToRevealColumn(ws, 2, viewport, config, center: false);

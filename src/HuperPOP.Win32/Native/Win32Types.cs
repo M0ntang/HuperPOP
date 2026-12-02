@@ -140,6 +140,7 @@ public static class Win32Constants
     public const int GWL_EXSTYLE = -20;
 
     public const long WS_CAPTION = 0x00C00000L;
+    public const long WS_MAXIMIZEBOX = 0x00010000L;
     public const long WS_THICKFRAME = 0x00040000L;
     public const long WS_POPUP = 0x80000000L;
     public const long WS_CHILD = 0x40000000L;

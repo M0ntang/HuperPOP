@@ -41,6 +41,13 @@ public static class WindowScanner
             return false;
         }
 
+        long style = User32.GetWindowLongPtr(hwnd, Win32Constants.GWL_STYLE).ToInt64();
+        bool isChildWindow = (style & Win32Constants.WS_CHILD) != 0 || User32.GetAncestor(hwnd, Win32Constants.GA_ROOT) != hwnd;
+        if (isChildWindow)
+        {
+            return false;
+        }
+
         bool isVisible = User32.IsWindowVisible(hwnd);
         bool isMinimized = User32.IsIconic(hwnd);
 
@@ -51,16 +58,29 @@ public static class WindowScanner
         string title = GetWindowTitle(hwnd);
         string className = GetWindowClassName(hwnd);
         string processName = GetProcessName(hwnd);
+        if (string.Equals(className, "ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase))
+        {
+            nint coreChild = User32.FindWindowExW(hwnd, 0, "Windows.UI.Core.CoreWindow", null);
+            if (coreChild != 0)
+            {
+                string childProc = GetProcessName(coreChild);
+                if (!string.IsNullOrEmpty(childProc))
+                {
+                    processName = childProc;
+                }
+            }
+        }
 
-        long style = User32.GetWindowLongPtr(hwnd, Win32Constants.GWL_STYLE).ToInt64();
         long exStyle = User32.GetWindowLongPtr(hwnd, Win32Constants.GWL_EXSTYLE).ToInt64();
 
         bool isToolWindow = (exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0 && (exStyle & Win32Constants.WS_EX_APPWINDOW) == 0;
         bool isTopMost = (exStyle & Win32Constants.WS_EX_TOPMOST) != 0;
         bool hasCaption = (style & Win32Constants.WS_CAPTION) == Win32Constants.WS_CAPTION;
         bool hasThickFrame = (style & Win32Constants.WS_THICKFRAME) != 0;
+        bool hasMaximizeBox = (style & Win32Constants.WS_MAXIMIZEBOX) != 0;
         bool isPopup = (style & Win32Constants.WS_POPUP) != 0;
-        bool hasOwner = User32.GetWindow(hwnd, Win32Constants.GW_OWNER) != 0;
+        nint owner = User32.GetWindow(hwnd, Win32Constants.GW_OWNER);
+        bool hasVisibleOwner = owner != 0 && User32.IsWindowVisible(owner);
 
         User32.GetWindowRect(hwnd, out RECT rect);
 
@@ -76,8 +96,10 @@ public static class WindowScanner
             IsTopMost: isTopMost,
             HasCaption: hasCaption,
             HasThickFrame: hasThickFrame,
-            HasOwner: hasOwner,
+            HasMaximizeBox: hasMaximizeBox,
+            HasVisibleOwner: hasVisibleOwner,
             IsPopup: isPopup,
+            IsChildWindow: isChildWindow,
             Width: rect.Width,
             Height: rect.Height);
         return true;

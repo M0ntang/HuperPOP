@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using HuperPOP.Core.Primitives;
 using HuperPOP.Win32.Native;
 
@@ -24,6 +25,7 @@ public enum InputCommandKind
     MoveToScratchpad,
     ToggleLauncher,
     ToggleOverview,
+    ToggleMenu,
     CloseFocused,
     LaunchTerminal,
     ExitWm,
@@ -49,21 +51,26 @@ public sealed record InputCommand(
 
 /// <summary>
 /// Dedicated high-priority thread running WH_KEYBOARD_LL and WH_MOUSE_LL hooks.
-/// Implements Alt+1..9, Alt+MouseWheel horizontal strip scrolling, Alt+Drag move/resize/pan,
-/// Hyprland shortcuts, and Alt menu-bar flicker suppression.
+/// Dispatches commands through an unbounded Channel so hook callbacks never stall Windows input.
 /// </summary>
 public sealed class LowLevelInputService : IDisposable
 {
     private const int VkShift = 0x10;
+    private const int VkControl = 0x11;
+    private const int VkMenu = 0x12;
+    private const int VkLWin = 0x5B;
+    private const int VkRWin = 0x5C;
+    private const int VkLControl = 0xA2;
+    private const int VkRControl = 0xA3;
     private const int VkLMenu = 0xA4;
     private const int VkRMenu = 0xA5;
-    private const int VkMenu = 0x12;
     private const int VkSpace = 0x20;
     private const int VkReturn = 0x0D;
     private const int VkLeft = 0x25;
     private const int VkUp = 0x26;
     private const int VkRight = 0x27;
     private const int VkDown = 0x28;
+    private const int VkOemComma = 0xBC;
     private const int VkOemOpenBrackets = 0xDB;
     private const int VkOemCloseBrackets = 0xDD;
 
@@ -71,8 +78,11 @@ public sealed class LowLevelInputService : IDisposable
     private readonly LowLevelHookProc _mouseProc;
     private readonly Action<InputCommand> _onCommand;
     private readonly Func<int> _getWheelStepPx;
+    private readonly Channel<InputCommand> _dispatchChannel = Channel.CreateUnbounded<InputCommand>();
+    private readonly CancellationTokenSource _cts = new();
 
     private Thread? _hookThread;
+    private Task? _consumerTask;
     private uint _hookThreadId;
     private nint _kbdHook;
     private nint _mouseHook;
@@ -97,6 +107,8 @@ public sealed class LowLevelInputService : IDisposable
         }
 
         _running = true;
+        _consumerTask = Task.Run(ConsumeCommandsAsync);
+
         var ready = new ManualResetEventSlim(false);
         _hookThread = new Thread(() =>
         {
@@ -127,10 +139,42 @@ public sealed class LowLevelInputService : IDisposable
         ready.Wait();
     }
 
-    private static bool IsAltPressed() =>
-        (User32.GetAsyncKeyState(VkMenu) & 0x8000) != 0 ||
-        (User32.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 ||
-        (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
+    private async Task ConsumeCommandsAsync()
+    {
+        try
+        {
+            await foreach (var cmd in _dispatchChannel.Reader.ReadAllAsync(_cts.Token))
+            {
+                try
+                {
+                    _onCommand(cmd);
+                }
+                catch
+                {
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    private void Enqueue(InputCommand cmd) => _dispatchChannel.Writer.TryWrite(cmd);
+
+    private static bool IsAltOnlyPressed()
+    {
+        bool alt = (User32.GetAsyncKeyState(VkMenu) & 0x8000) != 0 ||
+                   (User32.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 ||
+                   (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
+        if (!alt) return false;
+
+        bool ctrl = (User32.GetAsyncKeyState(VkControl) & 0x8000) != 0 ||
+                    (User32.GetAsyncKeyState(VkLControl) & 0x8000) != 0 ||
+                    (User32.GetAsyncKeyState(VkRControl) & 0x8000) != 0;
+        bool win = (User32.GetAsyncKeyState(VkLWin) & 0x8000) != 0 ||
+                   (User32.GetAsyncKeyState(VkRWin) & 0x8000) != 0;
+        return !ctrl && !win;
+    }
 
     private static bool IsShiftPressed() =>
         (User32.GetAsyncKeyState(VkShift) & 0x8000) != 0;
@@ -158,14 +202,13 @@ public sealed class LowLevelInputService : IDisposable
             if (_altConsumedByCombo)
             {
                 _altConsumedByCombo = false;
-                // Suppress Windows menu-bar / KeyTip activation on Alt release.
                 User32.keybd_event(0xFF, 0, 0, 0);
                 User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, 0);
             }
             return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
 
-        if (!isKeyDown || !IsAltPressed())
+        if (!isKeyDown || !IsAltOnlyPressed())
         {
             return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
@@ -175,7 +218,7 @@ public sealed class LowLevelInputService : IDisposable
         if (cmd is not null)
         {
             _altConsumedByCombo = true;
-            _onCommand(cmd);
+            Enqueue(cmd);
             return 1;
         }
 
@@ -192,7 +235,7 @@ public sealed class LowLevelInputService : IDisposable
         var ms = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
         uint msg = (uint)wParam;
 
-        if (msg == Win32Constants.WM_MOUSEWHEEL && IsAltPressed())
+        if (msg == Win32Constants.WM_MOUSEWHEEL && IsAltOnlyPressed())
         {
             short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
             double notches = -wheelDelta / 120.0;
@@ -200,25 +243,25 @@ public sealed class LowLevelInputService : IDisposable
 
             if (IsShiftPressed())
             {
-                _onCommand(new InputCommand(InputCommandKind.PanCanvas, DoubleX: 0, DoubleY: notches * _getWheelStepPx()));
+                Enqueue(new InputCommand(InputCommandKind.PanCanvas, DoubleX: 0, DoubleY: notches * _getWheelStepPx()));
             }
             else
             {
-                _onCommand(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
+                Enqueue(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
             }
             return 1;
         }
 
-        if (msg == Win32Constants.WM_MOUSEHWHEEL && IsAltPressed())
+        if (msg == Win32Constants.WM_MOUSEHWHEEL && IsAltOnlyPressed())
         {
             short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
             double notches = wheelDelta / 120.0;
             _altConsumedByCombo = true;
-            _onCommand(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
+            Enqueue(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
             return 1;
         }
 
-        if (IsAltPressed() && _activeDrag is null &&
+        if (IsAltOnlyPressed() && _activeDrag is null &&
             (msg == Win32Constants.WM_LBUTTONDOWN || msg == Win32Constants.WM_RBUTTONDOWN || msg == Win32Constants.WM_MBUTTONDOWN))
         {
             _activeDrag = msg switch
@@ -229,7 +272,7 @@ public sealed class LowLevelInputService : IDisposable
             };
             _lastDragPoint = ms.pt;
             _altConsumedByCombo = true;
-            _onCommand(new InputCommand(InputCommandKind.DragBegin, DoubleX: ms.pt.X, DoubleY: ms.pt.Y, DragMode: _activeDrag.Value));
+            Enqueue(new InputCommand(InputCommandKind.DragBegin, DoubleX: ms.pt.X, DoubleY: ms.pt.Y, DragMode: _activeDrag.Value));
             return 1;
         }
 
@@ -242,7 +285,7 @@ public sealed class LowLevelInputService : IDisposable
                 _lastDragPoint = ms.pt;
                 if (dx != 0 || dy != 0)
                 {
-                    _onCommand(new InputCommand(InputCommandKind.DragDelta, DoubleX: dx, DoubleY: dy, DragMode: mode));
+                    Enqueue(new InputCommand(InputCommandKind.DragDelta, DoubleX: dx, DoubleY: dy, DragMode: mode));
                 }
                 return User32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
             }
@@ -250,7 +293,7 @@ public sealed class LowLevelInputService : IDisposable
             if (msg == Win32Constants.WM_LBUTTONUP || msg == Win32Constants.WM_RBUTTONUP || msg == Win32Constants.WM_MBUTTONUP)
             {
                 _activeDrag = null;
-                _onCommand(new InputCommand(InputCommandKind.DragEnd, DragMode: mode));
+                Enqueue(new InputCommand(InputCommandKind.DragEnd, DragMode: mode));
                 return 1;
             }
         }
@@ -270,6 +313,7 @@ public sealed class LowLevelInputService : IDisposable
         {
             VkSpace => new InputCommand(InputCommandKind.ToggleLauncher),
             VkReturn => new InputCommand(InputCommandKind.LaunchTerminal),
+            'M' or VkOemComma => new InputCommand(InputCommandKind.ToggleMenu),
             'O' => new InputCommand(InputCommandKind.ToggleOverview),
             'S' => new InputCommand(shift ? InputCommandKind.MoveToScratchpad : InputCommandKind.ToggleScratchpad),
             'Q' => new InputCommand(shift ? InputCommandKind.ExitWm : InputCommandKind.CloseFocused),
@@ -297,11 +341,14 @@ public sealed class LowLevelInputService : IDisposable
         }
 
         _running = false;
+        _dispatchChannel.Writer.TryComplete();
+        _cts.Cancel();
         if (_hookThreadId != 0)
         {
             User32.PostThreadMessageW(_hookThreadId, Win32Constants.WM_QUIT, 0, 0);
         }
         _hookThread?.Join(1000);
+        _cts.Dispose();
         GC.KeepAlive(_kbdProc);
         GC.KeepAlive(_mouseProc);
     }
