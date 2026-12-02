@@ -1,0 +1,57 @@
+using HuperPOP.Core.Animation;
+using HuperPOP.Core.Config;
+using HuperPOP.Core.Primitives;
+using Xunit;
+
+namespace HuperPOP.Tests;
+
+public sealed class SpringAnimatorTests
+{
+    [Fact]
+    public void SpringAnimator_ConvergesToTargetAndSleeps()
+    {
+        var animator = new SpringAnimator();
+        animator.SetScrollTarget(1, 953.0, 0.0, immediate: false);
+        animator.SetWindowTarget(101, new RectPx(12, 12, 943, 938), immediate: true);
+        animator.SetWindowTarget(101, new RectPx(965, 12, 943, 938), immediate: false);
+
+        Assert.True(animator.IsAnimating);
+
+        for (int i = 0; i < 120; i++)
+        {
+            animator.Step(1.0 / 60.0, AnimationMode.Spring, stiffness: 450.0, damping: 36.0);
+        }
+
+        Assert.False(animator.IsAnimating);
+        Assert.Equal(953.0, animator.GetScroll(1).X, precision: 2);
+        Assert.Equal(new RectPx(965, 12, 943, 938), animator.GetWindowCurrentRect(101));
+    }
+
+    [Fact]
+    public void SpringAnimator_LargeDeltaTime_RemainsStableViaSubStepping()
+    {
+        var animator = new SpringAnimator();
+        animator.SetScrollTarget(1, 0, 0, immediate: true);
+        animator.SetScrollTarget(1, 1000, 0, immediate: false);
+
+        animator.Step(0.25, AnimationMode.Spring, stiffness: 500.0, damping: 35.0);
+        var pos = animator.GetScroll(1).X;
+
+        Assert.True(double.IsFinite(pos));
+        Assert.InRange(pos, 0.0, 1200.0);
+    }
+
+    [Fact]
+    public void SpringAnimator_InstantMode_SnapsImmediatelyInSingleStep()
+    {
+        var animator = new SpringAnimator();
+        animator.SetScrollTarget(1, 0, 0, immediate: true);
+        animator.SetScrollTarget(1, 700, 200, immediate: false);
+
+        animator.Step(0.016, AnimationMode.Instant, 450, 36);
+
+        Assert.False(animator.IsAnimating);
+        Assert.Equal(700, animator.GetScroll(1).X);
+        Assert.Equal(200, animator.GetScroll(1).Y);
+    }
+}
