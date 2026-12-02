@@ -16,18 +16,7 @@ namespace HuperPOP.App.Views;
 
 public partial class FluentDockWindow : Window
 {
-    private sealed record WorkspaceVm(
-        int Id,
-        string AutomationId,
-        string Label,
-        int WindowCount,
-        Visibility CountVisibility,
-        Visibility ActiveIndicatorVisibility,
-        FontWeight FontWeight,
-        Brush TextBrush,
-        string Tooltip);
-
-    private sealed record WindowChipVm(
+    public sealed record WindowChipVm(
         long Hwnd,
         string ShortTitle,
         string FullTitle,
@@ -87,17 +76,32 @@ public partial class FluentDockWindow : Window
 
         var primaryBrush = TryFindResource("HuperTextPrimaryBrush") as Brush ?? Brushes.White;
         var secondaryBrush = TryFindResource("HuperTextSecondaryBrush") as Brush ?? Brushes.LightGray;
+        var accentBrush = TryFindResource("HuperAccentBrush") as Brush ?? Brushes.DeepSkyBlue;
+        var pillStyle = TryFindResource("FluentPillButtonStyle") as Style;
 
-        WorkspaceItemsControl.ItemsSource = snap.Workspaces.Select(w => new WorkspaceVm(
-            w.Id,
-            $"BtnWorkspace{w.Id}",
-            w.Name,
-            w.WindowCount,
-            w.WindowCount > 0 ? Visibility.Visible : Visibility.Collapsed,
-            w.IsActive ? Visibility.Visible : Visibility.Collapsed,
-            w.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
-            w.IsActive ? primaryBrush : secondaryBrush,
-            $"Рабочий стол {w.Id} (Alt + {w.Id}) — окон: {w.WindowCount}")).ToList();
+        EnsureWorkspaceButtons(snap.Workspaces.Count, pillStyle);
+        for (int i = 0; i < snap.Workspaces.Count; i++)
+        {
+            var w = snap.Workspaces[i];
+            if (WorkspaceButtonsPanel.Children[i] is Button btn && btn.Content is Grid grid)
+            {
+                btn.Tag = w.Id;
+                btn.ToolTip = $"Рабочий стол {w.Id} (Alt + {w.Id}) — окон: {w.WindowCount}";
+                var sp = (StackPanel)grid.Children[0];
+                var lbl = (TextBlock)sp.Children[0];
+                lbl.Text = w.Name;
+                lbl.FontWeight = w.IsActive ? FontWeights.SemiBold : FontWeights.Normal;
+                lbl.Foreground = w.IsActive ? primaryBrush : secondaryBrush;
+
+                var countBadge = (Border)sp.Children[1];
+                countBadge.Visibility = w.WindowCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+                ((TextBlock)countBadge.Child).Text = w.WindowCount.ToString();
+
+                var indicator = (Border)grid.Children[1];
+                indicator.Background = accentBrush;
+                indicator.Visibility = w.IsActive ? Visibility.Visible : Visibility.Collapsed;
+            }
+        }
 
         TxtScratchpadCount.Text = snap.ScratchpadCount.ToString();
 
@@ -130,6 +134,56 @@ public partial class FluentDockWindow : Window
 
         RenderMinimap(snap);
         RepositionDock();
+    }
+
+    private void EnsureWorkspaceButtons(int count, Style? pillStyle)
+    {
+        if (WorkspaceButtonsPanel.Children.Count == count) return;
+        WorkspaceButtonsPanel.Children.Clear();
+        var cardHover = TryFindResource("HuperCardHoverBrush") as Brush ?? Brushes.Gray;
+        var textSecondary = TryFindResource("HuperTextSecondaryBrush") as Brush ?? Brushes.LightGray;
+
+        for (int i = 1; i <= count; i++)
+        {
+            var lbl = new TextBlock { FontSize = 12.5, VerticalAlignment = VerticalAlignment.Center };
+            var countTxt = new TextBlock { FontSize = 10.5, Foreground = textSecondary };
+            var countBadge = new Border
+            {
+                Background = cardHover,
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(4, 0, 4, 0),
+                Margin = new Thickness(4, 0, 0, 0),
+                Child = countTxt
+            };
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(lbl);
+            sp.Children.Add(countBadge);
+
+            var indicator = new Border
+            {
+                Height = 3,
+                Width = 14,
+                CornerRadius = new CornerRadius(1.5),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Margin = new Thickness(0, 0, 0, -4)
+            };
+
+            var grid = new Grid();
+            grid.Children.Add(sp);
+            grid.Children.Add(indicator);
+
+            var btn = new Button
+            {
+                Style = pillStyle,
+                Padding = new Thickness(9, 4, 9, 4),
+                Margin = new Thickness(1, 0, 1, 0),
+                Content = grid
+            };
+            System.Windows.Automation.AutomationProperties.SetAutomationId(btn, $"BtnWorkspace{i}");
+            System.Windows.Automation.AutomationProperties.SetName(btn, $"Стол {i}");
+            btn.Click += WorkspaceButton_Click;
+            WorkspaceButtonsPanel.Children.Add(btn);
+        }
     }
 
     private void RenderMinimap(DockUiSnapshot snap)

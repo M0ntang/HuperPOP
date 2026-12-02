@@ -9,7 +9,7 @@ namespace HuperPOP.App.Views;
 
 public partial class AppLauncherWindow : Window
 {
-    private sealed record LauncherItem(
+    public sealed record LauncherItem(
         string Title,
         string Subtitle,
         string KindTag,

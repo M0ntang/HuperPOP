@@ -190,7 +190,8 @@ public sealed partial class HuperEngineService : IDisposable
 
     private void ScanAndAdoptInitialWindowsLocked()
     {
-        foreach (var candidate in WindowScanner.EnumerateCandidateWindows())
+        var candidates = WindowScanner.EnumerateCandidateWindows().Reverse();
+        foreach (var candidate in candidates)
         {
             if (_workspace.ContainsWindow(candidate.Hwnd)) continue;
 

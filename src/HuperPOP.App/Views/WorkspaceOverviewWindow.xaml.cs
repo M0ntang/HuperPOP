@@ -12,7 +12,7 @@ namespace HuperPOP.App.Views;
 
 public partial class WorkspaceOverviewWindow : Window
 {
-    private sealed record OverviewCardVm(
+    public sealed record OverviewCardVm(
         int Id,
         string Header,
         string LayoutLabel,

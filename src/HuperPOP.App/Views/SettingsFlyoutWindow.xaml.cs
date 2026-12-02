@@ -18,7 +18,9 @@ public partial class SettingsFlyoutWindow : Window
     {
         _engine = engine;
         _configService = configService;
+        _loading = true;
         InitializeComponent();
+        _loading = false;
 
         CmbAnimMode.ItemsSource = Enum.GetValues<AnimationMode>();
 
@@ -79,7 +81,7 @@ public partial class SettingsFlyoutWindow : Window
 
     private void SettingControl_Changed(object sender, RoutedEventArgs e)
     {
-        if (_loading) return;
+        if (_loading || !IsInitialized || SldGapsIn is null || SldGapsOut is null || SldWheelStep is null) return;
         UpdateValueLabels();
 
         var updated = _configService.Current with
