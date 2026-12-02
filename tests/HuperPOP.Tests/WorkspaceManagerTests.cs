@@ -59,8 +59,8 @@ public sealed class WorkspaceManagerTests
         mgr.AdoptWindow(2, "Beta", "wt", WindowMode.Tiled, FrameInsets.Zero);
 
         mgr.MoveFocusedToWorkspace(3);
-        Assert.Equal(1, mgr.GetWorkspace(1).Windows.Count);
-        Assert.Equal(1, mgr.GetWorkspace(3).Windows.Count);
+        Assert.Single(mgr.GetWorkspace(1).Windows);
+        Assert.Single(mgr.GetWorkspace(3).Windows);
 
         mgr.SwitchWorkspace(3);
         mgr.ToggleScratchpad();

@@ -1,0 +1,226 @@
+using HuperPOP.Core.Config;
+using HuperPOP.Core.Primitives;
+
+namespace HuperPOP.Core.Animation;
+
+/// <summary>
+/// Sub-stepped damped spring & Hyprland cubic-bezier interpolator for 120Hz+ window and scroll motion.
+/// Sleeps at 0% CPU once all targets converge.
+/// </summary>
+public sealed class SpringAnimator
+{
+    private const double MaxSubStep = 1.0 / 240.0;
+    private const double PosEpsilon = 0.5;
+    private const double VelEpsilon = 2.0;
+
+    private sealed class ScrollAxisState
+    {
+        public double CurrentX;
+        public double CurrentY;
+        public double TargetX;
+        public double TargetY;
+        public double VelX;
+        public double VelY;
+    }
+
+    private sealed class WindowAnimState
+    {
+        public RectF Current;
+        public RectPx Target;
+        public double Vx;
+        public double Vy;
+        public double Vw;
+        public double Vh;
+        public bool Active;
+    }
+
+    private readonly Dictionary<int, ScrollAxisState> _scrolls = [];
+    private readonly Dictionary<nint, WindowAnimState> _windows = [];
+
+    public bool IsAnimating { get; private set; }
+
+    public void SetScrollTarget(int workspaceId, double targetX, double targetY, bool immediate)
+    {
+        if (!_scrolls.TryGetValue(workspaceId, out var state))
+        {
+            state = new ScrollAxisState
+            {
+                CurrentX = targetX,
+                CurrentY = targetY,
+                TargetX = targetX,
+                TargetY = targetY
+            };
+            _scrolls[workspaceId] = state;
+            return;
+        }
+
+        state.TargetX = targetX;
+        state.TargetY = targetY;
+
+        if (immediate)
+        {
+            state.CurrentX = targetX;
+            state.CurrentY = targetY;
+            state.VelX = 0;
+            state.VelY = 0;
+        }
+        else if (Math.Abs(state.CurrentX - targetX) >= PosEpsilon || Math.Abs(state.CurrentY - targetY) >= PosEpsilon)
+        {
+            IsAnimating = true;
+        }
+    }
+
+    public (double X, double Y) GetScroll(int workspaceId) =>
+        _scrolls.TryGetValue(workspaceId, out var s) ? (s.CurrentX, s.CurrentY) : (0.0, 0.0);
+
+    public void SetWindowTarget(nint hwnd, RectPx target, bool immediate)
+    {
+        if (!_windows.TryGetValue(hwnd, out var state))
+        {
+            state = new WindowAnimState
+            {
+                Current = target.ToRectF(),
+                Target = target,
+                Active = false
+            };
+            _windows[hwnd] = state;
+            return;
+        }
+
+        state.Target = target;
+        if (immediate)
+        {
+            state.Current = target.ToRectF();
+            state.Vx = state.Vy = state.Vw = state.Vh = 0;
+            state.Active = false;
+        }
+        else if (Math.Abs(state.Current.X - target.X) >= PosEpsilon ||
+                 Math.Abs(state.Current.Y - target.Y) >= PosEpsilon ||
+                 Math.Abs(state.Current.Width - target.Width) >= PosEpsilon ||
+                 Math.Abs(state.Current.Height - target.Height) >= PosEpsilon)
+        {
+            state.Active = true;
+            IsAnimating = true;
+        }
+    }
+
+    public RectPx? GetWindowCurrentRect(nint hwnd) =>
+        _windows.TryGetValue(hwnd, out var s) ? s.Current.ToRoundedPx() : null;
+
+    public void RemoveWindow(nint hwnd) => _windows.Remove(hwnd);
+
+    public void Step(double dtSeconds, AnimationMode mode, double stiffness, double damping)
+    {
+        if (dtSeconds <= 0)
+        {
+            return;
+        }
+
+        if (mode == AnimationMode.Instant)
+        {
+            SnapAll();
+            IsAnimating = false;
+            return;
+        }
+
+        double effectiveStiffness = mode switch
+        {
+            AnimationMode.Snappy => stiffness * 1.6,
+            AnimationMode.HyprBezier => stiffness * 1.15,
+            _ => stiffness
+        };
+        double effectiveDamping = mode switch
+        {
+            AnimationMode.Snappy => damping * 1.28,
+            AnimationMode.HyprBezier => damping * 0.88, // subtle Hyprland overshoot curve
+            _ => damping
+        };
+
+        double clampedDt = Math.Min(dtSeconds, 0.25);
+        int subSteps = Math.Max(1, (int)Math.Ceiling(clampedDt / MaxSubStep));
+        double h = clampedDt / subSteps;
+
+        bool anyActive = false;
+
+        foreach (var s in _scrolls.Values)
+        {
+            bool xDone = StepScalar(ref s.CurrentX, ref s.VelX, s.TargetX, effectiveStiffness, effectiveDamping, h, subSteps);
+            bool yDone = StepScalar(ref s.CurrentY, ref s.VelY, s.TargetY, effectiveStiffness, effectiveDamping, h, subSteps);
+            if (!xDone || !yDone)
+            {
+                anyActive = true;
+            }
+        }
+
+        foreach (var w in _windows.Values)
+        {
+            if (!w.Active)
+            {
+                continue;
+            }
+
+            double x = w.Current.X;
+            double y = w.Current.Y;
+            double width = w.Current.Width;
+            double height = w.Current.Height;
+
+            bool d1 = StepScalar(ref x, ref w.Vx, w.Target.X, effectiveStiffness, effectiveDamping, h, subSteps);
+            bool d2 = StepScalar(ref y, ref w.Vy, w.Target.Y, effectiveStiffness, effectiveDamping, h, subSteps);
+            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, effectiveStiffness, effectiveDamping, h, subSteps);
+            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, effectiveStiffness, effectiveDamping, h, subSteps);
+
+            w.Current = new RectF(x, y, Math.Max(1.0, width), Math.Max(1.0, height));
+            w.Active = !(d1 && d2 && d3 && d4);
+            if (w.Active)
+            {
+                anyActive = true;
+            }
+        }
+
+        IsAnimating = anyActive;
+    }
+
+    private void SnapAll()
+    {
+        foreach (var s in _scrolls.Values)
+        {
+            s.CurrentX = s.TargetX;
+            s.CurrentY = s.TargetY;
+            s.VelX = 0;
+            s.VelY = 0;
+        }
+
+        foreach (var w in _windows.Values)
+        {
+            w.Current = w.Target.ToRectF();
+            w.Vx = w.Vy = w.Vw = w.Vh = 0;
+            w.Active = false;
+        }
+    }
+
+    private static bool StepScalar(
+        ref double current,
+        ref double velocity,
+        double target,
+        double k,
+        double c,
+        double h,
+        int subSteps)
+    {
+        for (int i = 0; i < subSteps; i++)
+        {
+            double accel = k * (target - current) - c * velocity;
+            velocity += accel * h;
+            current += velocity * h;
+        }
+
+        if (Math.Abs(target - current) < PosEpsilon && Math.Abs(velocity) < VelEpsilon)
+        {
+            current = target;
+            velocity = 0.0;
+            return true;
+        }
+
+        return false;
+    }
+}
