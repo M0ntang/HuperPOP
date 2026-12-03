@@ -55,6 +55,11 @@ public partial class App : Application
         }
 
         _engine.Start();
+
+        if (string.IsNullOrWhiteSpace(_options.SandboxPrefix) && !_options.StartMinimized)
+        {
+            Dispatcher.BeginInvoke(ToggleMenu);
+        }
     }
 
     private ContextMenu BuildTrayContextMenu()

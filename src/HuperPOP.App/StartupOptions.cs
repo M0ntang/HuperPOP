@@ -6,7 +6,8 @@ public sealed record StartupOptions(
     string PipeName,
     string? SandboxPrefix,
     bool NoGlobalHooks,
-    string? ConfigPath)
+    string? ConfigPath,
+    bool StartMinimized = false)
 {
     public static StartupOptions Parse(string[] args)
     {
@@ -32,6 +33,7 @@ public sealed record StartupOptions(
         string? sandbox = null;
         bool noHooks = false;
         string? configPath = null;
+        bool startMinimized = false;
 
         for (int i = 0; i < args.Length; i++)
         {
@@ -49,9 +51,13 @@ public sealed record StartupOptions(
                 case "--config" when i + 1 < args.Length:
                     configPath = args[++i];
                     break;
+                case "--tray":
+                case "--minimized":
+                    startMinimized = true;
+                    break;
             }
         }
 
-        return new StartupOptions(false, [], pipeName, sandbox, noHooks, configPath);
+        return new StartupOptions(false, [], pipeName, sandbox, noHooks, configPath, startMinimized);
     }
 }

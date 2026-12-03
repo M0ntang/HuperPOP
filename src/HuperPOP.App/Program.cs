@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Windows;
 using HuperPOP.Win32.Ipc;
 
 namespace HuperPOP.App;
@@ -21,6 +22,15 @@ public static class Program
             if (!createdNew)
             {
                 singleInstance.Dispose();
+                try
+                {
+                    NamedPipeIpcClient.SendCommandAsync(options.PipeName, "dispatch menu", timeoutMs: 1200)
+                        .GetAwaiter().GetResult();
+                }
+                catch
+                {
+                    // Existing instance unavailable via IPC; exit cleanly.
+                }
                 return 0;
             }
         }
@@ -30,6 +40,15 @@ public static class Program
             var app = new App(options);
             app.InitializeComponent();
             return app.Run();
+        }
+        catch (Exception ex) when (string.IsNullOrWhiteSpace(options.SandboxPrefix))
+        {
+            MessageBox.Show(
+                $"Ошибка запуска HuperPOP:\n{ex.Message}\n\n{ex}",
+                "HuperPOP",
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+            return 1;
         }
         finally
         {
