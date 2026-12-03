@@ -625,10 +625,27 @@ public sealed class WorkspaceManager
             var neighbor = activeCols[neighborIdx].Column;
             col.IsMaximized = false;
             neighbor.IsMaximized = false;
-            double pairSum = Math.Clamp(col.WidthFraction + neighbor.WidthFraction, 0.35, 1.85);
-            double clamped = Math.Clamp(newWidthFraction, 0.15, pairSum - 0.15);
-            col.WidthFraction = clamped;
-            neighbor.WidthFraction = pairSum - clamped;
+            const double minPairedFraction = 0.28;
+            double prevCol = col.WidthFraction;
+            double prevNeighbor = neighbor.WidthFraction;
+            double pairSum = Math.Clamp(prevCol + prevNeighbor, minPairedFraction * 2, 1.85);
+            double clamped = Math.Clamp(newWidthFraction, minPairedFraction, 1.0);
+
+            if (activeCols.Count == 2 || pairSum >= 0.99)
+            {
+                double maxAllowed = Math.Max(minPairedFraction, pairSum - minPairedFraction);
+                clamped = Math.Clamp(clamped, minPairedFraction, maxAllowed);
+                col.WidthFraction = clamped;
+                neighbor.WidthFraction = Math.Max(minPairedFraction, pairSum - clamped);
+            }
+            else
+            {
+                // On 3+ columns where the pair didn't fill a whole screen, never crush the neighbor below 0.28.
+                double delta = clamped - prevCol;
+                double desiredNeighbor = prevNeighbor - delta;
+                col.WidthFraction = clamped;
+                neighbor.WidthFraction = Math.Clamp(desiredNeighbor, minPairedFraction, 0.85);
+            }
             ClampWorkspaceScroll(ws);
         }
         else if (TryFindColumnIndex(ws, hwnd, out int colIdx, out _))
@@ -800,7 +817,14 @@ public sealed class WorkspaceManager
         else
         {
             col.WidthFraction = neededFraction;
-            EnsureFocusedVisibleInStrip(ws);
+            if (ws.FocusedHwnd == hwnd)
+            {
+                EnsureFocusedVisibleInStrip(ws);
+            }
+            else
+            {
+                ClampWorkspaceScroll(ws);
+            }
         }
         return true;
     }
@@ -1212,9 +1236,10 @@ public sealed class WorkspaceManager
             var leftCol = activeCols[bestIdx].Column;
             var rightCol = activeCols[bestIdx + 1].Column;
             if (!leftCol.IsMaximized && !rightCol.IsMaximized &&
+                leftCol.WidthFraction >= 0.49 &&
                 Math.Abs(leftCol.WidthFraction + rightCol.WidthFraction - 1.0) > 0.01)
             {
-                rightCol.WidthFraction = Math.Clamp(1.0 - leftCol.WidthFraction, 0.25, 0.75);
+                rightCol.WidthFraction = Math.Clamp(1.0 - leftCol.WidthFraction, 0.28, 0.72);
                 alignedLeftPx = colLefts[bestIdx];
                 return true;
             }
@@ -1226,10 +1251,17 @@ public sealed class WorkspaceManager
             var leftCol = activeCols[^2].Column;
             var rightCol = activeCols[^1].Column;
             if (!leftCol.IsMaximized && !rightCol.IsMaximized &&
+                leftCol.WidthFraction >= 0.49 &&
                 Math.Abs(leftCol.WidthFraction + rightCol.WidthFraction - 1.0) > 0.01)
             {
-                rightCol.WidthFraction = Math.Clamp(1.0 - leftCol.WidthFraction, 0.25, 0.75);
-                alignedLeftPx = colLefts[^2];
+                rightCol.WidthFraction = Math.Clamp(1.0 - leftCol.WidthFraction, 0.28, 0.72);
+                var updatedWidths = ScrollStripLayoutEngine.ComputeAllColumnWidthsPx(activeCols, viewport, Config);
+                int updatedLeft = 0;
+                for (int i = 0; i < activeCols.Count - 2; i++)
+                {
+                    updatedLeft += updatedWidths[i] + Config.GapsIn;
+                }
+                alignedLeftPx = updatedLeft;
                 return true;
             }
         }

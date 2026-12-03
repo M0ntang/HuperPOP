@@ -500,13 +500,12 @@ public sealed partial class HuperEngineService : IDisposable
                             _applyingNativeNeighborResize = true;
                             try
                             {
-                                _positioner.ApplyPlacements(targets, skipHwnd: ev.Hwnd);
+                                _positioner.ApplyPlacements(targets, skipHwnd: ev.Hwnd, isScrolling: true);
                             }
                             finally
                             {
                                 _applyingNativeNeighborResize = false;
                             }
-                            ScheduleLayoutSyncLocked(immediate: true);
                         }
                         else if (!_nativeMoveWasResize &&
                                  (Math.Abs(curBounds.X - _nativeResizeStartRect.X) >= 16 ||

@@ -382,7 +382,9 @@ public sealed class WindowPositioner
         List<nint> unresizable,
         List<(nint Hwnd, int MinVisibleWidthPx)> clampedMinWidths)
     {
-        if (cmd.Kind != PlacementKind.Visible || !User32.GetWindowRect(cmd.Hwnd, out RECT actual))
+        if (cmd.Kind != PlacementKind.Visible ||
+            WasRecentlyVisibilityChangedByWm(cmd.Hwnd, 500) ||
+            !User32.GetWindowRect(cmd.Hwnd, out RECT actual))
         {
             return;
         }
@@ -410,7 +412,7 @@ public sealed class WindowPositioner
             {
                 int clampCount = _minWidthClampCounts.GetValueOrDefault(cmd.Hwnd) + 1;
                 _minWidthClampCounts[cmd.Hwnd] = clampCount;
-                if (clampCount >= 3)
+                if (clampCount >= 5)
                 {
                     _minWidthClampCounts.Remove(cmd.Hwnd);
                     clampedMinWidths.Add((cmd.Hwnd, actualVis.Width));

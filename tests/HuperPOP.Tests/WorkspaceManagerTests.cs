@@ -367,4 +367,25 @@ public sealed class WorkspaceManagerTests
         Assert.Equal(placements[0].VisibleRect.Right, placements[1].VisibleRect.X);
         Assert.Equal(WorkArea.Right, placements[1].VisibleRect.Right);
     }
+
+    [Fact]
+    public void ResizePairedColumnWidth_AndSoftSnap_NeverCrushesNeighborBelowMinimum()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "W3", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(4, "W4", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        mgr.ResizePairedColumnWidth(1, 0.68, draggedLeftEdge: false);
+        mgr.ResizePairedColumnWidth(3, 0.65, draggedLeftEdge: true);
+
+        var ws = mgr.GetWorkspace(1);
+        Assert.All(ws.Columns, c => Assert.True(c.WidthFraction >= 0.28, $"Column width {c.WidthFraction} crushed below 0.28"));
+
+        // Narrow left column (< 0.49) must not bloat right neighbor on soft snap
+        mgr.SetStripScrollAbsolute(1310); // Near col 1 boundary (~1305)
+        mgr.TrySoftMagneticSnap(76.0);
+        Assert.True(ws.Columns[2].WidthFraction <= 0.66);
+    }
 }
