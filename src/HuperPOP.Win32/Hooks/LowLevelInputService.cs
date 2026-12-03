@@ -28,12 +28,9 @@ public enum InputCommandKind
     SetInfiniteCanvasLayout,
     ToggleScratchpad,
     MoveToScratchpad,
-    ToggleLauncher,
-    ToggleOverview,
     ToggleMenu,
     HoverPoint,
     LaunchTerminal,
-    ExitWm,
     DragBegin,
     DragDelta,
     DragEnd
@@ -99,8 +96,6 @@ public sealed class LowLevelInputService : IDisposable
     private bool _ctrlShiftConsumedByCombo;
     private bool _altConsumedByCombo;
     private bool _swallowNextXButtonUp;
-    private int _wheelDeltaAccum;
-    private long _lastWheelTickMs;
     private DragMode? _activeDrag;
     private POINT _lastDragPoint;
     private long _lastHoverTickMs;
@@ -324,30 +319,18 @@ public sealed class LowLevelInputService : IDisposable
         if ((msg == Win32Constants.WM_MOUSEWHEEL || msg == Win32Constants.WM_MOUSEHWHEEL) && altOnly)
         {
             short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
+            double notches = msg == Win32Constants.WM_MOUSEWHEEL
+                ? -wheelDelta / 120.0
+                : wheelDelta / 120.0;
             _altConsumedByCombo = true;
 
             if (msg == Win32Constants.WM_MOUSEWHEEL && IsShiftPressed())
             {
-                double notches = -wheelDelta / 120.0;
                 Enqueue(new InputCommand(InputCommandKind.PanCanvas, DoubleX: 0, DoubleY: notches * _getWheelStepPx()));
             }
             else
             {
-                int signedDelta = msg == Win32Constants.WM_MOUSEWHEEL ? -wheelDelta : wheelDelta;
-                long now = Environment.TickCount64;
-                if (now - _lastWheelTickMs > 350 || (_wheelDeltaAccum != 0 && Math.Sign(_wheelDeltaAccum) != Math.Sign(signedDelta)))
-                {
-                    _wheelDeltaAccum = 0;
-                }
-                _lastWheelTickMs = now;
-                _wheelDeltaAccum += signedDelta;
-
-                int steps = _wheelDeltaAccum / 120;
-                if (steps != 0)
-                {
-                    _wheelDeltaAccum -= steps * 120;
-                    Enqueue(new InputCommand(InputCommandKind.ScrollStripSnap, IntArg: steps));
-                }
+                Enqueue(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
             }
             return 1;
         }
@@ -411,12 +394,9 @@ public sealed class LowLevelInputService : IDisposable
 
         return vk switch
         {
-            VkSpace when !shift => new InputCommand(InputCommandKind.ToggleLauncher),
             VkReturn => new InputCommand(InputCommandKind.LaunchTerminal),
             'M' or VkOemComma => new InputCommand(InputCommandKind.ToggleMenu),
-            'O' => new InputCommand(InputCommandKind.ToggleOverview),
             'S' => new InputCommand(shift ? InputCommandKind.MoveToScratchpad : InputCommandKind.ToggleScratchpad),
-            'Q' when shift => new InputCommand(InputCommandKind.ExitWm), // Alt+Q intentionally removed
             'F' => new InputCommand(shift ? InputCommandKind.ToggleFullscreen : InputCommandKind.ToggleMaximizeColumn),
             'V' => new InputCommand(InputCommandKind.ToggleFloating),
             'P' => new InputCommand(InputCommandKind.TogglePin),

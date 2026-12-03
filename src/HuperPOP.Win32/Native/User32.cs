@@ -82,6 +82,12 @@ public static class User32
     [DllImport("user32.dll")]
     public static extern bool ShowWindowAsync(nint hwnd, int nCmdShow);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetWindowPlacement(nint hWnd, ref WINDOWPLACEMENT lpwndpl);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SetWindowPlacement(nint hWnd, [In] ref WINDOWPLACEMENT lpwndpl);
+
     [DllImport("user32.dll")]
     public static extern nint GetForegroundWindow();
 

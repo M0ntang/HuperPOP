@@ -12,8 +12,6 @@ public partial class App : Application
     private readonly StartupOptions _options;
     private ConfigService? _configService;
     private HuperEngineService? _engine;
-    private AppLauncherWindow? _launcherWindow;
-    private WorkspaceOverviewWindow? _overviewWindow;
     private ControlMenuWindow? _controlMenuWindow;
     private TrayIconService? _tray;
     private ContextMenu? _trayMenu;
@@ -39,18 +37,11 @@ public partial class App : Application
         SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
 
         _controlMenuWindow = new ControlMenuWindow(_engine, _configService, GracefulShutdown);
-        _launcherWindow = new AppLauncherWindow(_engine, ToggleMenu);
-        _overviewWindow = new WorkspaceOverviewWindow(_engine);
 
-        _engine.ToggleLauncherRequested += () => Dispatcher.BeginInvoke(ToggleLauncher);
-        _engine.ToggleOverviewRequested += () => Dispatcher.BeginInvoke(ToggleOverview);
         _engine.ToggleMenuRequested += () => Dispatcher.BeginInvoke(ToggleMenu);
         _engine.ExitRequested += () => Dispatcher.BeginInvoke(GracefulShutdown);
 
-        _engine.SetOverlayVisibilityProbe(() =>
-            (_launcherWindow?.IsVisible == true) ||
-            (_overviewWindow?.IsVisible == true) ||
-            (_controlMenuWindow?.IsVisible == true));
+        _engine.SetOverlayVisibilityProbe(() => _controlMenuWindow?.IsVisible == true);
 
         if (string.IsNullOrWhiteSpace(_options.SandboxPrefix))
         {
@@ -70,11 +61,9 @@ public partial class App : Application
     {
         var menu = new ContextMenu();
         AddMenuItem(menu, "Плавающие окна и настройки (Alt+M)", ToggleMenu);
-        AddMenuItem(menu, "Лаунчер приложений (Alt+Space)", ToggleLauncher);
-        AddMenuItem(menu, "Обзор столов HyprExpo (Alt+O)", ToggleOverview);
         AddMenuItem(menu, "Пересканировать окна", () => _engine?.RescanWindows());
         menu.Items.Add(new Separator());
-        AddMenuItem(menu, "Выйти из HuperPOP (Alt+Shift+Q)", GracefulShutdown);
+        AddMenuItem(menu, "Выйти из HuperPOP", GracefulShutdown);
         return menu;
     }
 
@@ -98,20 +87,6 @@ public partial class App : Application
         }
     }
 
-    private void ToggleLauncher()
-    {
-        if (_launcherWindow is null) return;
-        if (_launcherWindow.IsVisible) _launcherWindow.Hide();
-        else _launcherWindow.ShowAndFocus();
-    }
-
-    private void ToggleOverview()
-    {
-        if (_overviewWindow is null) return;
-        if (_overviewWindow.IsVisible) _overviewWindow.Hide();
-        else _overviewWindow.ShowAndRefresh();
-    }
-
     private void ToggleMenu()
     {
         if (_controlMenuWindow is null) return;
@@ -126,8 +101,6 @@ public partial class App : Application
 
         SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
         _tray?.Dispose();
-        _launcherWindow?.Close();
-        _overviewWindow?.Close();
         _controlMenuWindow?.Close();
         _engine?.Dispose();
         _configService?.Dispose();

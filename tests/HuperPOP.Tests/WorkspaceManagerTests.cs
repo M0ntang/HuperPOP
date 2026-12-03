@@ -307,4 +307,45 @@ public sealed class WorkspaceManagerTests
         Assert.Equal(2, ws.Columns[0].WindowHandles[0]);
         Assert.Equal(1, ws.Columns[1].WindowHandles[0]);
     }
+
+    [Fact]
+    public void TrySoftMagneticSnap_SnapsWhenWithinThreshold_AndLeavesMidStripUntouched()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "W3", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(4, "W4", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        // Far from any seam (stops at 0, 960, 1920): remains untouched
+        mgr.SetStripScrollAbsolute(450);
+        Assert.False(mgr.TrySoftMagneticSnap(76.0));
+        Assert.Equal(450, mgr.GetWorkspace(1).TargetScrollX);
+
+        // Within threshold of seam at 960: snaps cleanly onto 960
+        mgr.SetStripScrollAbsolute(915);
+        Assert.True(mgr.TrySoftMagneticSnap(76.0));
+        Assert.Equal(960, mgr.GetWorkspace(1).TargetScrollX);
+    }
+
+    [Fact]
+    public void ToggleMaximizeWindow_OnFloatingWindow_ExpandsToFullViewportAndRestoresOriginalRect()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        var floatRect = new RectPx(200, 150, 900, 620);
+        mgr.AdoptWindow(10, "FloatApp", "App", WindowMode.Floating, FrameInsets.Zero, currentRect: floatRect);
+
+        mgr.ToggleMaximizeWindow(10);
+        var maxPlacements = mgr.ComputeTargetPlacements();
+        var maxCmd = Assert.Single(maxPlacements);
+        Assert.Equal(WorkArea, maxCmd.VisibleRect);
+        Assert.Equal(WindowMode.Floating, maxCmd.Mode);
+        Assert.True(maxCmd.IsMaximizedVisual);
+
+        mgr.ToggleMaximizeWindow(10);
+        var restoredPlacements = mgr.ComputeTargetPlacements();
+        var restoredCmd = Assert.Single(restoredPlacements);
+        Assert.Equal(floatRect, restoredCmd.VisibleRect);
+        Assert.False(restoredCmd.IsMaximizedVisual);
+    }
 }

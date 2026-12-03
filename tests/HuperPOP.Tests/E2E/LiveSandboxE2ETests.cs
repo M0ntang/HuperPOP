@@ -239,8 +239,10 @@ public sealed class LiveSandboxE2ETests
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap -1");
             var rGammaSnap = await WaitForRectAsync(hwndGamma, r => r.X == mon.WorkArea.X);
             var rDeltaSnap = await WaitForRectAsync(hwndDelta, r => r.X == rGammaSnap.Right && r.Right == mon.WorkArea.Right);
-            Assert.Equal(mon.WorkArea.X, rGammaSnap.X);
-            Assert.Equal(mon.WorkArea.Right, rDeltaSnap.Right);
+            string snapStatus = await NamedPipeIpcClient.SendCommandAsync(pipeName, "status");
+            string snapClients = await NamedPipeIpcClient.SendCommandAsync(pipeName, "clients");
+            Assert.True(mon.WorkArea.X == rGammaSnap.X, $"Gamma snap mismatch: rGammaSnap={rGammaSnap}, rDeltaSnap={rDeltaSnap}, Status={snapStatus}, Clients={snapClients}");
+            Assert.True(mon.WorkArea.Right == rDeltaSnap.Right, $"Delta snap mismatch: rGammaSnap={rGammaSnap}, rDeltaSnap={rDeltaSnap}, Status={snapStatus}, Clients={snapClients}");
 
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap -1");
             var rBetaSnap = await WaitForRectAsync(hwndBeta, r => r.X == mon.WorkArea.X);
@@ -261,10 +263,21 @@ public sealed class LiveSandboxE2ETests
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch maximize");
             await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2 && r.Right == mon.WorkArea.Right);
 
-            // 6h. Floating window stays WS_EX_TOPMOST above tiled windows
+            // 6h. Floating window stays WS_EX_TOPMOST above tiled windows and supports full-workarea maximize + restore
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
             Assert.True(await WaitForConditionAsync(() =>
                 ((long)User32.GetWindowLongPtr(host.Hwnds[0], Win32Constants.GWL_EXSTYLE) & Win32Constants.WS_EX_TOPMOST) != 0));
+            var rFloatInit = await WaitForRectAsync(host.Hwnds[0], r => r.Width < mon.WorkArea.Width);
+
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch maximize");
+            var rFloatMax = await WaitForRectAsync(host.Hwnds[0], r => r == mon.WorkArea);
+            Assert.Equal(mon.WorkArea, rFloatMax);
+            Assert.True(((long)User32.GetWindowLongPtr(host.Hwnds[0], Win32Constants.GWL_EXSTYLE) & Win32Constants.WS_EX_TOPMOST) != 0);
+
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch maximize");
+            var rFloatRestored = await WaitForRectAsync(host.Hwnds[0], r => r.Width == rFloatInit.Width && r.Height == rFloatInit.Height);
+            Assert.Equal(rFloatInit, rFloatRestored);
+
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
             await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2 && r.Right == mon.WorkArea.Right);
 

@@ -22,6 +22,17 @@ public struct RECT
 }
 
 [StructLayout(LayoutKind.Sequential)]
+public struct WINDOWPLACEMENT
+{
+    public int Length;
+    public int Flags;
+    public int ShowCmd;
+    public POINT PtMinPosition;
+    public POINT PtMaxPosition;
+    public RECT RcNormalPosition;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 public struct MSG
 {
     public nint hwnd;
@@ -170,6 +181,7 @@ public static class Win32Constants
     public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     public const int SW_HIDE = 0;
+    public const int SW_SHOWNORMAL = 1;
     public const int SW_SHOWNOACTIVATE = 4;
     public const int SW_SHOW = 5;
     public const int SW_RESTORE = 9;

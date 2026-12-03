@@ -38,6 +38,8 @@ public sealed class ManagedWindow
     public bool IsPinned { get; set; }
     public bool IsManuallyFloated { get; set; }
     public bool IsManuallyTiled { get; set; }
+    public bool IsFloatingMaximized { get; set; }
+    public RectPx? PreMaximizeFloatingRect { get; set; }
     public RectPx? FloatingRect { get; set; }
     public RectPx? CanvasWorldRect { get; set; }
     public RectPx? LastVisibleRect { get; set; }
@@ -98,7 +100,9 @@ public sealed record WindowPlacementCommand(
     FrameInsets Insets,
     PlacementKind Kind,
     bool IsFocused,
-    WindowMode Mode = WindowMode.Tiled)
+    WindowMode Mode = WindowMode.Tiled,
+    bool IsMaximizedVisual = false,
+    bool HideWhenParked = false)
 {
     public RectPx SetWindowPosRect => Kind == PlacementKind.ParkedOffScreen
         ? VisibleRect

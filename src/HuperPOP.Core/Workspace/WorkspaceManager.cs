@@ -358,6 +358,59 @@ public sealed class WorkspaceManager
         ws.TargetScrollX = snappedX;
     }
 
+    public bool TrySoftMagneticSnap(double magnetThresholdPx = 76.0)
+    {
+        var ws = ActiveWorkspace;
+        if (ws.LayoutKind is not (WorkspaceLayoutKind.ScrollStrip or WorkspaceLayoutKind.Grid2x2))
+        {
+            return false;
+        }
+
+        var viewport = GetUsableViewport();
+        var stops = ws.LayoutKind == WorkspaceLayoutKind.Grid2x2
+            ? Grid2x2LayoutEngine.ComputeSnapStops(ws, viewport, Config)
+            : ScrollStripLayoutEngine.ComputeSnapStops(ws, viewport, Config);
+
+        if (stops.Count == 0)
+        {
+            return false;
+        }
+
+        int nearest = stops[0];
+        double bestDist = Math.Abs(ws.TargetScrollX - nearest);
+        for (int i = 1; i < stops.Count; i++)
+        {
+            double d = Math.Abs(ws.TargetScrollX - stops[i]);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                nearest = stops[i];
+            }
+        }
+
+        if (bestDist > magnetThresholdPx)
+        {
+            return false;
+        }
+
+        double targetX = nearest;
+        bool pairAdjusted = false;
+        if (ws.LayoutKind == WorkspaceLayoutKind.ScrollStrip && FitVisiblePairAtSnap(ws, targetX, out int alignedLeftPx))
+        {
+            double max = ScrollStripLayoutEngine.ComputeMaxScrollX(ws, viewport, Config);
+            targetX = Math.Clamp(alignedLeftPx, 0.0, max);
+            pairAdjusted = true;
+        }
+
+        if (Math.Abs(ws.TargetScrollX - targetX) <= 0.5 && !pairAdjusted)
+        {
+            return false;
+        }
+
+        ws.TargetScrollX = targetX;
+        return true;
+    }
+
     public void SetStripScrollAbsolute(double targetX)
     {
         var ws = ActiveWorkspace;
@@ -619,7 +672,9 @@ public sealed class WorkspaceManager
         EnsureFocusedVisibleInStrip(ws);
     }
 
-    public void ToggleColumnMaximize(nint? hwndOverride = null)
+    public void ToggleColumnMaximize(nint? hwndOverride = null) => ToggleMaximizeWindow(hwndOverride);
+
+    public void ToggleMaximizeWindow(nint? hwndOverride = null)
     {
         nint? candidate = hwndOverride ?? GetFocusedHwnd();
         if (candidate is not nint target || !_hwndToWorkspace.TryGetValue(target, out int wsId))
@@ -633,11 +688,25 @@ public sealed class WorkspaceManager
             return;
         }
 
+        var viewport = GetUsableViewport();
         if (win.Mode == WindowMode.Floating)
         {
-            ToggleFloating(target);
+            if (!win.IsFloatingMaximized)
+            {
+                win.PreMaximizeFloatingRect = win.FloatingRect ?? win.LastVisibleRect ?? ComputeCenteredFloatingRect(viewport, 0.72, 0.76);
+                win.IsFloatingMaximized = true;
+                win.FloatingRect = viewport;
+            }
+            else
+            {
+                win.IsFloatingMaximized = false;
+                win.FloatingRect = win.PreMaximizeFloatingRect ?? ComputeCenteredFloatingRect(viewport, 0.72, 0.76);
+            }
+            ws.FocusedHwnd = target;
+            return;
         }
-        else if (win.Mode == WindowMode.Fullscreen)
+
+        if (win.Mode == WindowMode.Fullscreen)
         {
             win.Mode = WindowMode.Tiled;
             if (!ws.Columns.Any(c => c.WindowHandles.Contains(target)))
@@ -675,9 +744,25 @@ public sealed class WorkspaceManager
 
         if (!col.IsMaximized && ws.LayoutKind == WorkspaceLayoutKind.ScrollStrip && FitVisiblePairAtSnap(ws, ws.TargetScrollX, out int alignedLeft))
         {
-            double max = ScrollStripLayoutEngine.ComputeMaxScrollX(ws, GetUsableViewport(), Config);
+            double max = ScrollStripLayoutEngine.ComputeMaxScrollX(ws, viewport, Config);
             ws.TargetScrollX = Math.Clamp(alignedLeft, 0.0, max);
         }
+    }
+
+    public bool RestoreFloatingFromMaximize(nint hwnd, RectPx? movedRect = null)
+    {
+        if (FindWindow(hwnd) is not { Mode: WindowMode.Floating, IsFloatingMaximized: true } win)
+        {
+            return false;
+        }
+
+        var viewport = GetUsableViewport();
+        var baseRect = win.PreMaximizeFloatingRect ?? ComputeCenteredFloatingRect(viewport, 0.72, 0.76);
+        win.IsFloatingMaximized = false;
+        win.FloatingRect = movedRect is { } mr
+            ? new RectPx(mr.X, mr.Y, baseRect.Width, baseRect.Height)
+            : baseRect;
+        return true;
     }
 
     public void CenterFocusedColumn()
@@ -710,6 +795,7 @@ public sealed class WorkspaceManager
             win.Mode = WindowMode.Floating;
             win.IsManuallyFloated = true;
             win.IsManuallyTiled = false;
+            win.IsFloatingMaximized = false;
             if (win.FloatingRect is not { } fr || fr.Width >= viewport.Width - 40 || fr.Height >= viewport.Height - 40)
             {
                 win.FloatingRect = ComputeCenteredFloatingRect(viewport, 0.72, 0.76);
@@ -724,6 +810,7 @@ public sealed class WorkspaceManager
             win.Mode = WindowMode.Tiled;
             win.IsManuallyFloated = false;
             win.IsManuallyTiled = true;
+            win.IsFloatingMaximized = false;
             double colFrac = ComputeComplementaryColumnFraction(ws);
             ws.Columns.Add(new StripColumn(colFrac, [target]));
             ws.FocusedHwnd = target;
@@ -914,7 +1001,7 @@ public sealed class WorkspaceManager
                     {
                         var r = win.FloatingRect ?? ComputeCenteredFloatingRect(viewport);
                         win.LastVisibleRect = r;
-                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd, WindowMode.Floating));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, ws.FocusedHwnd == win.Hwnd, WindowMode.Floating, win.IsFloatingMaximized));
                     }
                 }
             }
@@ -925,12 +1012,12 @@ public sealed class WorkspaceManager
                     if (win.IsPinned)
                     {
                         var r = win.FloatingRect ?? win.LastVisibleRect ?? ComputeCenteredFloatingRect(viewport);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, active.FocusedHwnd == win.Hwnd, WindowMode.Floating));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, r, win.FrameInsets, PlacementKind.Visible, active.FocusedHwnd == win.Hwnd, WindowMode.Floating, win.IsFloatingMaximized));
                     }
                     else
                     {
                         var park = ViewportCalculator.ComputeParkRect(WorkArea, MonitorBounds, win.LastVisibleRect ?? win.FloatingRect);
-                        list.Add(new WindowPlacementCommand(win.Hwnd, park, win.FrameInsets, PlacementKind.ParkedOffScreen, false, win.Mode));
+                        list.Add(new WindowPlacementCommand(win.Hwnd, park, win.FrameInsets, PlacementKind.ParkedOffScreen, false, win.Mode, HideWhenParked: true));
                     }
                 }
             }
@@ -947,7 +1034,7 @@ public sealed class WorkspaceManager
             else
             {
                 var park = ViewportCalculator.ComputeParkRect(WorkArea, MonitorBounds, sp.LastVisibleRect ?? sp.FloatingRect);
-                list.Add(new WindowPlacementCommand(sp.Hwnd, park, sp.FrameInsets, PlacementKind.ParkedOffScreen, false, WindowMode.Scratchpad));
+                list.Add(new WindowPlacementCommand(sp.Hwnd, park, sp.FrameInsets, PlacementKind.ParkedOffScreen, false, WindowMode.Scratchpad, HideWhenParked: true));
             }
         }
 
