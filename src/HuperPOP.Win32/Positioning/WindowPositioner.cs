@@ -133,14 +133,16 @@ public sealed class WindowPositioner
                             cmd.Hwnd,
                             -2, // HWND_NOTOPMOST
                             0, 0, 0, 0,
-                            Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER);
+                            Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE |
+                            Win32Constants.SWP_NOOWNERZORDER | Win32Constants.SWP_ASYNCWINDOWPOS);
                     }
                     User32.SetWindowPos(
                         cmd.Hwnd,
                         0,
                         0, 0, 0, 0,
                         Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOZORDER |
-                        Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER | Win32Constants.SWP_HIDEWINDOW);
+                        Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER |
+                        Win32Constants.SWP_HIDEWINDOW | Win32Constants.SWP_ASYNCWINDOWPOS);
                 }
                 continue;
             }
@@ -248,7 +250,8 @@ public sealed class WindowPositioner
                 hwnd,
                 -1, // HWND_TOPMOST
                 0, 0, 0, 0,
-                Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER);
+                Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE |
+                Win32Constants.SWP_NOOWNERZORDER | Win32Constants.SWP_ASYNCWINDOWPOS);
         }
     }
 
@@ -270,7 +273,8 @@ public sealed class WindowPositioner
                 cmd.Hwnd,
                 zAfter,
                 0, 0, 0, 0,
-                Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE | Win32Constants.SWP_NOOWNERZORDER);
+                Win32Constants.SWP_NOMOVE | Win32Constants.SWP_NOSIZE | Win32Constants.SWP_NOACTIVATE |
+                Win32Constants.SWP_NOOWNERZORDER | Win32Constants.SWP_ASYNCWINDOWPOS);
         }
     }
 

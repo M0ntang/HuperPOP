@@ -61,6 +61,8 @@ public sealed partial class HuperEngineService : IDisposable
     private bool _nativeMoveWasResize;
     private long _lastLiveSwapTickMs;
     private readonly Dictionary<nint, long> _lastMaxToggleTickMs = [];
+    private nint _lastProgrammaticFocusHwnd;
+    private long _lastProgrammaticFocusTickMs;
     private volatile bool _applyingNativeNeighborResize;
     private Func<bool>? _isOverlayVisible;
     private FluentThemeColors _theme;
@@ -101,12 +103,8 @@ public sealed partial class HuperEngineService : IDisposable
             ? ConflictingWmDetector.DetectRunningConflict()?.ProcessName
             : null;
 
-        if (string.IsNullOrWhiteSpace(_options.SandboxPrefix))
-        {
-            DisableWindowsEdgeSnap();
-        }
-
-        ScanAndAdoptInitialWindows();
+        _ipcServer = new NamedPipeIpcServer(_options.PipeName, HandleIpcAsync);
+        _ipcServer.Start();
 
         _winEvents = new WinEventTracker(OnWindowLifecycleEvent);
         _winEvents.Start();
@@ -117,9 +115,6 @@ public sealed partial class HuperEngineService : IDisposable
             _inputService.Start();
         }
 
-        _ipcServer = new NamedPipeIpcServer(_options.PipeName, HandleIpcAsync);
-        _ipcServer.Start();
-
         _frameThread = new Thread(FrameLoop)
         {
             IsBackground = true,
@@ -127,6 +122,13 @@ public sealed partial class HuperEngineService : IDisposable
             Priority = ThreadPriority.AboveNormal
         };
         _frameThread.Start();
+
+        ScanAndAdoptInitialWindows();
+
+        if (string.IsNullOrWhiteSpace(_options.SandboxPrefix))
+        {
+            _ = Task.Run(DisableWindowsEdgeSnap);
+        }
 
         _reconcileTimer = new Timer(_ => ReconcileDesktopState(), null, 1000, 1000);
         StateChanged?.Invoke();
@@ -155,6 +157,8 @@ public sealed partial class HuperEngineService : IDisposable
         {
             _workspace.SetFocus(hwnd);
             isFloating = _workspace.FindWindow(hwnd)?.Mode is WindowMode.Floating or WindowMode.Scratchpad;
+            _lastProgrammaticFocusHwnd = hwnd;
+            _lastProgrammaticFocusTickMs = Environment.TickCount64;
             ScheduleLayoutSyncLocked(immediate: false);
         }
         WindowPositioner.BringWindowToFront(hwnd, isFloating);
@@ -384,6 +388,11 @@ public sealed partial class HuperEngineService : IDisposable
                     break;
 
                 case WindowLifecycleEventKind.ForegroundChanged:
+                    if (ev.Hwnd != _lastProgrammaticFocusHwnd &&
+                        Environment.TickCount64 - _lastProgrammaticFocusTickMs < 200)
+                    {
+                        break;
+                    }
                     if (_workspace.ContainsWindow(ev.Hwnd))
                     {
                         bool hiddenOrInactiveWs = _positioner.IsHiddenByWm(ev.Hwnd) ||
@@ -721,6 +730,8 @@ public sealed partial class HuperEngineService : IDisposable
             if (focusToBringFront is nint fCheck && fCheck != 0)
             {
                 focusIsFloating = _workspace.FindWindow(fCheck)?.Mode is WindowMode.Floating or WindowMode.Scratchpad;
+                _lastProgrammaticFocusHwnd = fCheck;
+                _lastProgrammaticFocusTickMs = Environment.TickCount64;
             }
             if (!hoverOnly)
             {
@@ -1078,9 +1089,15 @@ public sealed partial class HuperEngineService : IDisposable
 
     private static void DisableWindowsEdgeSnap()
     {
-        uint flags = Win32Constants.SPIF_UPDATEINIFILE | Win32Constants.SPIF_SENDCHANGE;
-        User32.SystemParametersInfoW(Win32Constants.SPI_SETWINARRANGING, 0, 0, flags);
-        User32.SystemParametersInfoW(Win32Constants.SPI_SETSNAPSIZING, 0, 0, flags);
+        try
+        {
+            uint flags = Win32Constants.SPIF_UPDATEINIFILE;
+            User32.SystemParametersInfoW(Win32Constants.SPI_SETWINARRANGING, 0, 0, flags);
+            User32.SystemParametersInfoW(Win32Constants.SPI_SETSNAPSIZING, 0, 0, flags);
+        }
+        catch
+        {
+        }
     }
 
     private nint? ResolveActiveManagedHwndLocked()

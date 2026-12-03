@@ -204,15 +204,21 @@ public sealed class LiveSandboxE2ETests
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch columns 2");
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
             await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && r.Width == mon.WorkArea.Width / 2);
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
+            for (int step = 0; step < 5; step++)
+            {
+                if (await QueryFocusedHwndAsync(pipeName) == (long)host.Hwnds[0]) break;
+                await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch focus left");
+                await Task.Delay(50);
+            }
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch pairresize 0.65");
             int expectedPairAlphaW = (int)Math.Round(mon.WorkArea.Width * 0.65);
             var rAlphaPair = await WaitForRectAsync(host.Hwnds[0], r => r.X == mon.WorkArea.X && Math.Abs(r.Width - expectedPairAlphaW) <= 4);
             var rBetaPair = await WaitForRectAsync(hwndBeta, r => r.X == rAlphaPair.Right && r.Right == mon.WorkArea.Right);
-            Assert.Equal(0, rBetaPair.X - rAlphaPair.Right);
-            Assert.Equal(mon.WorkArea.Right, rBetaPair.Right);
+            string clientsAfterPair = await NamedPipeIpcClient.SendCommandAsync(pipeName, "clients");
+            string statusAfterPair = await NamedPipeIpcClient.SendCommandAsync(pipeName, "status");
+            Assert.True(rBetaPair.X - rAlphaPair.Right == 0, $"Pair gap mismatch: Alpha={rAlphaPair}, Beta={rBetaPair}, ExpectedAlphaW={expectedPairAlphaW}, Status={statusAfterPair}, Clients={clientsAfterPair}");
+            Assert.True(mon.WorkArea.Right == rBetaPair.Right, $"Pair right mismatch: Alpha={rAlphaPair}, Beta={rBetaPair}, WorkArea={mon.WorkArea}, Status={statusAfterPair}, Clients={clientsAfterPair}");
 
             // 6e. Follow-on-move (movetoworkspace 3) + MRU workspace history navigation (historyback / historyforward)
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch movetoworkspace 3");
@@ -344,6 +350,13 @@ public sealed class LiveSandboxE2ETests
         string json = await NamedPipeIpcClient.SendCommandAsync(pipeName, "status");
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.GetProperty("activeWorkspaceId").GetInt32();
+    }
+
+    private static async Task<long> QueryFocusedHwndAsync(string pipeName)
+    {
+        string json = await NamedPipeIpcClient.SendCommandAsync(pipeName, "status");
+        using var doc = JsonDocument.Parse(json);
+        return doc.RootElement.GetProperty("focusedHwnd").GetInt64();
     }
 
     private static async Task<string> SendWithRetryAsync(string pipeName, string cmd)

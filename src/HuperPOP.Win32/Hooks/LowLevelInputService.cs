@@ -94,12 +94,6 @@ public sealed class LowLevelInputService : IDisposable
     private nint _kbdHook;
     private nint _mouseHook;
     private volatile bool _running;
-    private bool _lShiftDown;
-    private bool _rShiftDown;
-    private bool _lCtrlDown;
-    private bool _rCtrlDown;
-    private bool _lAltDown;
-    private bool _rAltDown;
     private bool _floatSpaceHeld;
     private bool _swallowNextSpaceUp;
     private bool _ctrlShiftConsumedByCombo;
@@ -181,20 +175,17 @@ public sealed class LowLevelInputService : IDisposable
 
     private void Enqueue(InputCommand cmd) => _dispatchChannel.Writer.TryWrite(cmd);
 
-    private bool IsAltPressed() =>
-        _lAltDown || _rAltDown ||
+    private static bool IsAltPressed() =>
         (User32.GetAsyncKeyState(VkMenu) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
 
-    private bool IsCtrlPressed() =>
-        _lCtrlDown || _rCtrlDown ||
+    private static bool IsCtrlPressed() =>
         (User32.GetAsyncKeyState(VkControl) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLControl) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRControl) & 0x8000) != 0;
 
-    private bool IsShiftPressed() =>
-        _lShiftDown || _rShiftDown ||
+    private static bool IsShiftPressed() =>
         (User32.GetAsyncKeyState(VkShift) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLShift) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRShift) & 0x8000) != 0;
@@ -202,23 +193,6 @@ public sealed class LowLevelInputService : IDisposable
     private static bool IsWinPressed() =>
         (User32.GetAsyncKeyState(VkLWin) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRWin) & 0x8000) != 0;
-
-    private void UpdateModifierState(int vk, bool isKeyDown, bool isKeyUp)
-    {
-        bool pressed = isKeyDown && !isKeyUp;
-        switch (vk)
-        {
-            case VkLShift: _lShiftDown = pressed; break;
-            case VkRShift: _rShiftDown = pressed; break;
-            case VkShift: _lShiftDown = pressed; break;
-            case VkLControl: _lCtrlDown = pressed; break;
-            case VkRControl: _rCtrlDown = pressed; break;
-            case VkControl: _lCtrlDown = pressed; break;
-            case VkLMenu: _lAltDown = pressed; break;
-            case VkRMenu: _rAltDown = pressed; break;
-            case VkMenu: _lAltDown = pressed; break;
-        }
-    }
 
     private nint KeyboardHookCallback(int nCode, nuint wParam, nint lParam)
     {
@@ -238,13 +212,14 @@ public sealed class LowLevelInputService : IDisposable
         bool isKeyUp = msg == Win32Constants.WM_KEYUP || msg == Win32Constants.WM_SYSKEYUP;
         int vk = (int)kb.vkCode;
 
-        UpdateModifierState(vk, isKeyDown, isKeyUp);
-
-        if (isKeyUp && vk == VkSpace && _swallowNextSpaceUp)
+        if (isKeyUp && vk == VkSpace)
         {
             _floatSpaceHeld = false;
-            _swallowNextSpaceUp = false;
-            return 1;
+            if (_swallowNextSpaceUp)
+            {
+                _swallowNextSpaceUp = false;
+                return 1;
+            }
         }
 
         if (isKeyUp && (vk == VkLMenu || vk == VkRMenu || vk == VkMenu))
