@@ -296,7 +296,7 @@ public sealed class LowLevelInputService : IDisposable
         uint msg = (uint)wParam;
         bool altOnly = IsAltPressed() && !IsCtrlPressed() && !IsWinPressed();
 
-        // Alt + Mouse Back/Forward (XBUTTON1 / XBUTTON2) -> MRU Workspace History Back/Forward
+        // Alt + Mouse Back/Forward (XBUTTON1 / XBUTTON2) -> Focus Left/Right (with Shift: Move Window Left/Right)
         if (msg == Win32Constants.WM_XBUTTONDOWN && altOnly)
         {
             ushort xbtn = (ushort)((ms.mouseData >> 16) & 0xFFFF);
@@ -304,9 +304,10 @@ public sealed class LowLevelInputService : IDisposable
             {
                 _altConsumedByCombo = true;
                 _swallowNextXButtonUp = true;
-                Enqueue(new InputCommand(xbtn == Win32Constants.XBUTTON1
-                    ? InputCommandKind.WorkspaceHistoryBack
-                    : InputCommandKind.WorkspaceHistoryForward));
+                var dir = xbtn == Win32Constants.XBUTTON1 ? Direction.Left : Direction.Right;
+                Enqueue(new InputCommand(
+                    IsShiftPressed() ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection,
+                    Direction: dir));
                 return 1;
             }
         }

@@ -50,11 +50,14 @@ public static class ScrollStripLayoutEngine
         {
             double f0 = Math.Max(0.2, columns[0].Column.WidthFraction);
             double f1 = Math.Max(0.2, columns[1].Column.WidthFraction);
-            double ratio0 = f0 / (f0 + f1);
-            int available = Math.Max(440, viewport.Width - config.GapsIn);
-            int w0 = Math.Clamp((int)Math.Round(available * ratio0, MidpointRounding.AwayFromZero), 220, available - 220);
-            int w1 = available - w0;
-            return [w0, w1];
+            if (f0 + f1 <= 1.01)
+            {
+                double ratio0 = f0 / (f0 + f1);
+                int available = Math.Max(440, viewport.Width - config.GapsIn);
+                int w0 = Math.Clamp((int)Math.Round(available * ratio0, MidpointRounding.AwayFromZero), 220, available - 220);
+                int w1 = available - w0;
+                return [w0, w1];
+            }
         }
 
         var widths = new int[columns.Count];

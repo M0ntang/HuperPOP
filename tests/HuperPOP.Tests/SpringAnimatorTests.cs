@@ -54,4 +54,21 @@ public sealed class SpringAnimatorTests
         Assert.Equal(700, animator.GetScroll(1).X);
         Assert.Equal(200, animator.GetScroll(1).Y);
     }
+
+    [Fact]
+    public void SpringAnimator_ShiftWindowPosition_KeepsWidthAnimationSmoothDuringScroll()
+    {
+        var animator = new SpringAnimator();
+        animator.SetWindowTarget(101, new RectPx(960, 0, 960, 1028), immediate: true);
+        animator.SetWindowTarget(101, new RectPx(960, 0, 1920, 1028), immediate: false);
+
+        animator.Step(1.0 / 60.0, AnimationMode.Spring, 450, 44);
+        var beforeShift = animator.GetWindowCurrentRect(101)!.Value;
+        Assert.InRange(beforeShift.Width, 970, 1910);
+
+        animator.ShiftWindowPosition(101, -40, 0);
+        var afterShift = animator.GetWindowCurrentRect(101)!.Value;
+        Assert.Equal(beforeShift.X - 40, afterShift.X);
+        Assert.Equal(beforeShift.Width, afterShift.Width);
+    }
 }

@@ -62,10 +62,13 @@ public sealed partial class HuperEngineService : IDisposable
     private long _lastLiveSwapTickMs;
     private readonly Dictionary<nint, long> _lastMaxToggleTickMs = [];
     private readonly Dictionary<nint, long> _lastSelfCorrectTickMs = [];
+    private readonly HashSet<nint> _minClampedHwnds = [];
     private nint _lastProgrammaticFocusHwnd;
     private long _lastProgrammaticFocusTickMs;
     private long _lastWheelScrollTickMs;
+    private long _lastScrollEndTickMs;
     private volatile bool _pendingSoftMagnetSnap;
+    private volatile bool _pendingScrollSettleVerify;
     private volatile bool _applyingNativeNeighborResize;
     private Func<bool>? _isOverlayVisible;
     private FluentThemeColors _theme;
@@ -209,16 +212,21 @@ public sealed partial class HuperEngineService : IDisposable
                 changed = true;
             }
 
-            // Purge windows that became invalid, minimized, or externally hidden/cloaked
+            // Purge windows that became invalid, minimized (preserving slot snapshot), or externally hidden/cloaked
+            var toMinimize = new List<nint>();
             var toRemove = new List<nint>();
             foreach (var ws in _workspace.AllWorkspaces)
             {
                 foreach (var hwnd in ws.Windows.Keys)
                 {
                     bool hiddenByWm = _positioner.WasRecentlyVisibilityChangedByWm(hwnd);
-                    if (!User32.IsWindow(hwnd) || User32.IsIconic(hwnd))
+                    if (!User32.IsWindow(hwnd))
                     {
                         toRemove.Add(hwnd);
+                    }
+                    else if (User32.IsIconic(hwnd))
+                    {
+                        toMinimize.Add(hwnd);
                     }
                     else if (!hiddenByWm && !User32.IsWindowVisible(hwnd))
                     {
@@ -232,6 +240,16 @@ public sealed partial class HuperEngineService : IDisposable
                     }
                 }
             }
+            foreach (nint h in toMinimize)
+            {
+                if (_workspace.MinimizeWindow(h))
+                {
+                    _animator.RemoveWindow(h);
+                    _positioner.InvalidateRectCache(h);
+                    _lastSelfCorrectTickMs.Remove(h);
+                    changed = true;
+                }
+            }
             foreach (nint h in toRemove)
             {
                 if (_workspace.RemoveWindow(h))
@@ -239,7 +257,31 @@ public sealed partial class HuperEngineService : IDisposable
                     _animator.RemoveWindow(h);
                     _positioner.InvalidateCache(h);
                     _iconCache.Remove(h);
+                    _lastSelfCorrectTickMs.Remove(h);
+                    _minClampedHwnds.Remove(h);
                     changed = true;
+                }
+            }
+            _workspace.PruneMinimizedSnapshots(User32.IsWindow);
+
+            // Re-sync DWM extended frame insets on settled active windows so delayed Electron/Win32 shadows stay flush
+            if (!_animator.IsAnimating && !_layoutDirty && _nativeResizeHwnd == 0)
+            {
+                foreach (var win in _workspace.ActiveWorkspace.Windows.Values)
+                {
+                    if (win.Mode != WindowMode.Fullscreen &&
+                        User32.IsWindowVisible(win.Hwnd) &&
+                        !User32.IsIconic(win.Hwnd) &&
+                        !User32.IsZoomed(win.Hwnd))
+                    {
+                        var fresh = WindowPositioner.QueryExtendedFrameDelta(win.Hwnd);
+                        if (fresh != win.FrameInsets)
+                        {
+                            win.FrameInsets = fresh;
+                            _positioner.InvalidateRectCache(win.Hwnd);
+                            changed = true;
+                        }
+                    }
                 }
             }
 
@@ -376,14 +418,25 @@ public sealed partial class HuperEngineService : IDisposable
                     }
                     goto case WindowLifecycleEventKind.Destroyed;
 
-                case WindowLifecycleEventKind.Destroyed:
                 case WindowLifecycleEventKind.Minimized:
+                    if (_workspace.MinimizeWindow(ev.Hwnd))
+                    {
+                        _animator.RemoveWindow(ev.Hwnd);
+                        _positioner.InvalidateRectCache(ev.Hwnd);
+                        _lastSelfCorrectTickMs.Remove(ev.Hwnd);
+                        ScheduleLayoutSyncLocked(immediate: false);
+                        changed = true;
+                    }
+                    break;
+
+                case WindowLifecycleEventKind.Destroyed:
                     if (_workspace.RemoveWindow(ev.Hwnd))
                     {
                         _animator.RemoveWindow(ev.Hwnd);
                         _positioner.InvalidateCache(ev.Hwnd);
                         _iconCache.Remove(ev.Hwnd);
                         _lastSelfCorrectTickMs.Remove(ev.Hwnd);
+                        _minClampedHwnds.Remove(ev.Hwnd);
                         ScheduleLayoutSyncLocked(immediate: false);
                         changed = true;
                     }
@@ -918,24 +971,36 @@ public sealed partial class HuperEngineService : IDisposable
                     Environment.TickCount64 - _lastWheelScrollTickMs >= 160)
                 {
                     _pendingSoftMagnetSnap = false;
-                    if (_workspace.TrySoftMagneticSnap(76.0))
+                    int magnetPx = Config.ScrollMagnetThresholdPx;
+                    if (magnetPx > 0 && _workspace.TrySoftMagneticSnap(magnetPx))
                     {
                         var active = _workspace.ActiveWorkspace;
                         _animator.SetScrollTarget(active.Id, active.TargetScrollX, active.TargetScrollY, Config.AnimationMode == AnimationMode.Instant);
                         _layoutDirty = true;
                     }
                 }
+                if (_pendingScrollSettleVerify &&
+                    !_animator.IsAnimating &&
+                    !_layoutDirty &&
+                    Environment.TickCount64 - _lastScrollEndTickMs >= 40)
+                {
+                    _pendingScrollSettleVerify = false;
+                    ApplyAnimatedStepLocked(0.0, forceImmediate: true);
+                }
                 shouldTick = _layoutDirty || _animator.IsAnimating;
             }
 
             if (!shouldTick)
             {
-                _wakeFrameLoop.WaitOne(_pendingSoftMagnetSnap ? 30 : 250);
+                _wakeFrameLoop.WaitOne((_pendingSoftMagnetSnap || _pendingScrollSettleVerify) ? 25 : 250);
                 lastSec = sw.Elapsed.TotalSeconds;
                 continue;
             }
 
-            DwmApi.DwmFlush();
+            if (DwmApi.DwmFlush() != 0)
+            {
+                Thread.Sleep(8);
+            }
             double now = sw.Elapsed.TotalSeconds;
             double dt = Math.Clamp(now - lastSec, 0.001, 0.05);
             lastSec = now;
@@ -947,23 +1012,48 @@ public sealed partial class HuperEngineService : IDisposable
         }
     }
 
+    private int ComputeClampedScrollOffset(WorkspaceState active, RectPx viewport, double scrollX)
+    {
+        if (active.LayoutKind == WorkspaceLayoutKind.ScrollStrip)
+        {
+            int max = (int)Math.Max(0, ScrollStripLayoutEngine.ComputeMaxScrollX(active, viewport, Config));
+            return Math.Clamp((int)Math.Round(scrollX), 0, max);
+        }
+        if (active.LayoutKind == WorkspaceLayoutKind.Grid2x2)
+        {
+            int max = (int)Math.Max(0, Grid2x2LayoutEngine.ComputeMaxScrollX(active, viewport, Config));
+            return Math.Clamp((int)Math.Round(scrollX), 0, max);
+        }
+        if (active.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D)
+        {
+            return (int)Math.Round(scrollX);
+        }
+        return 0;
+    }
+
     private void ApplyAnimatedStepLocked(double dt, bool forceImmediate)
     {
-        bool wasDirty = _layoutDirty;
         _layoutDirty = false;
         var active = _workspace.ActiveWorkspace;
         bool instant = forceImmediate || Config.AnimationMode == AnimationMode.Instant;
-        bool wasScrolling = Math.Abs(active.ScrollX - active.TargetScrollX) > 0.25 ||
-                            Math.Abs(active.ScrollY - active.TargetScrollY) > 0.25;
+        double preScrollX = active.ScrollX;
+        double preScrollY = active.ScrollY;
 
         var viewport = _workspace.GetUsableViewport();
-        if (!wasScrolling || instant || wasDirty)
+        int preOffsetX = ComputeClampedScrollOffset(active, viewport, preScrollX);
+        int preOffsetY = active.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D ? (int)Math.Round(preScrollY) : 0;
+
+        var targets = ComputeLiveFramePlacementsLocked(active, viewport, useTargetScroll: false);
+        foreach (var cmd in targets)
         {
-            var targets = ComputeLiveFramePlacementsLocked(active, viewport, useTargetScroll: false);
-            foreach (var cmd in targets)
+            if (cmd.Kind == PlacementKind.ParkedOffScreen)
             {
-                bool snapWindow = instant || wasScrolling || cmd.Kind == PlacementKind.ParkedOffScreen;
-                _animator.SetWindowTarget(cmd.Hwnd, cmd.VisibleRect, snapWindow);
+                // Keep offscreen-parked windows outside _animator so re-entering the strip starts cleanly at the screen edge.
+                _animator.RemoveWindow(cmd.Hwnd);
+            }
+            else
+            {
+                _animator.SetWindowTarget(cmd.Hwnd, cmd.VisibleRect, immediate: instant);
             }
         }
 
@@ -973,28 +1063,55 @@ public sealed partial class HuperEngineService : IDisposable
         active.ScrollX = animX;
         active.ScrollY = animY;
 
-        bool nowScrolling = Math.Abs(active.ScrollX - active.TargetScrollX) > 0.25 ||
-                            Math.Abs(active.ScrollY - active.TargetScrollY) > 0.25;
+        int postOffsetX = ComputeClampedScrollOffset(active, viewport, animX);
+        int postOffsetY = active.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D ? (int)Math.Round(animY) : 0;
+        int camDx = -(postOffsetX - preOffsetX);
+        int camDy = -(postOffsetY - preOffsetY);
 
         var frameCommands = ComputeLiveFramePlacementsLocked(active, viewport, useTargetScroll: false);
-        if (wasScrolling && !nowScrolling)
+        if (!instant && (camDx != 0 || camDy != 0))
         {
             foreach (var cmd in frameCommands)
             {
-                _animator.SetWindowTarget(cmd.Hwnd, cmd.VisibleRect, immediate: true);
+                if (cmd.Kind != PlacementKind.ParkedOffScreen &&
+                    cmd.Mode == WindowMode.Tiled &&
+                    active.LayoutKind is WorkspaceLayoutKind.ScrollStrip or WorkspaceLayoutKind.Grid2x2 or WorkspaceLayoutKind.InfiniteCanvas2D)
+                {
+                    _animator.ShiftWindowPosition(cmd.Hwnd, camDx, camDy);
+                }
             }
+        }
+
+        bool scrollWasMoving = Math.Abs(preScrollX - active.TargetScrollX) > 0.25 ||
+                               Math.Abs(preScrollY - active.TargetScrollY) > 0.25;
+        bool scrollMoving = Math.Abs(active.ScrollX - active.TargetScrollX) > 0.25 ||
+                            Math.Abs(active.ScrollY - active.TargetScrollY) > 0.25;
+        bool anyAnimating = !instant && (_animator.IsAnimating || scrollMoving);
+        if (scrollWasMoving && !scrollMoving && !instant)
+        {
+            _lastScrollEndTickMs = Environment.TickCount64;
+            _pendingScrollSettleVerify = true;
         }
 
         var finalCommands = new List<WindowPlacementCommand>(frameCommands.Count);
         foreach (var cmd in frameCommands)
         {
-            var animRect = (!instant && !nowScrolling && !(wasScrolling && !nowScrolling) && cmd.Kind != PlacementKind.ParkedOffScreen && _animator.GetWindowCurrentRect(cmd.Hwnd) is { } r)
-                ? r
-                : cmd.VisibleRect;
-            finalCommands.Add(cmd with { VisibleRect = animRect });
+            if (cmd.Kind == PlacementKind.ParkedOffScreen)
+            {
+                _animator.RemoveWindow(cmd.Hwnd);
+                finalCommands.Add(cmd);
+            }
+            else if (!instant && _animator.GetWindowCurrentRect(cmd.Hwnd) is { } animRect)
+            {
+                finalCommands.Add(cmd with { VisibleRect = animRect });
+            }
+            else
+            {
+                finalCommands.Add(cmd);
+            }
         }
 
-        var applyResult = _positioner.ApplyPlacements(finalCommands, skipHwnd: _nativeResizeHwnd, isScrolling: !instant && nowScrolling);
+        var applyResult = _positioner.ApplyPlacements(finalCommands, skipHwnd: _nativeResizeHwnd, isScrolling: !instant && scrollMoving);
         _rescueGuard.RecordTrackedHwnds(finalCommands.Select(c => c.Hwnd));
 
         bool reLayoutNeeded = false;
@@ -1010,7 +1127,8 @@ public sealed partial class HuperEngineService : IDisposable
 
         foreach (var (hwnd, minW) in applyResult.ClampedMinWidths)
         {
-            if (_workspace.ApplyTiledMinWidth(hwnd, minW))
+            _minClampedHwnds.Add(hwnd);
+            if (_workspace.ApplyTiledMinWidth(hwnd, minW, _minClampedHwnds))
             {
                 reLayoutNeeded = true;
             }
@@ -1022,6 +1140,7 @@ public sealed partial class HuperEngineService : IDisposable
             if (_workspace.RemoveWindow(deniedHwnd))
             {
                 _animator.RemoveWindow(deniedHwnd);
+                _minClampedHwnds.Remove(deniedHwnd);
                 reLayoutNeeded = true;
             }
         }
@@ -1049,7 +1168,7 @@ public sealed partial class HuperEngineService : IDisposable
         }
 
         ApplyFocusStylingLocked(_workspace.GetFocusedHwnd());
-        if (!nowScrolling)
+        if (!anyAnimating)
         {
             EnsureFloatingWindowsTopMostLocked();
         }
@@ -1217,6 +1336,14 @@ public sealed partial class HuperEngineService : IDisposable
         }
 
         _lastMaxToggleTickMs[hwnd] = now;
+        RectPx? startVis = WindowPositioner.QueryVisibleBounds(hwnd);
+        if (startVis is { } sv &&
+            sv.Width >= _workspace.WorkArea.Width &&
+            sv.Height >= _workspace.WorkArea.Height)
+        {
+            startVis = _workspace.WorkArea;
+        }
+
         if (_workspace.FindWindow(hwnd) is { Mode: WindowMode.Floating })
         {
             // Pressing Windows Maximize on a floating window converts it into a tiled strip window.
@@ -1230,9 +1357,11 @@ public sealed partial class HuperEngineService : IDisposable
         var targetCmd = _workspace.ComputeTargetPlacements().FirstOrDefault(c => c.Hwnd == hwnd);
         if (targetCmd is not null)
         {
-            _positioner.RestoreFromZoomedAtRect(hwnd, targetCmd.SetWindowPosRect);
+            RectPx anchorVis = startVis ?? targetCmd.VisibleRect;
+            RectPx anchorSwp = targetCmd.Insets.CompensateForSetWindowPos(anchorVis);
+            _positioner.RestoreFromZoomedAtRect(hwnd, anchorSwp);
             _positioner.SyncWindowAppearance(targetCmd);
-            _animator.SetWindowTarget(hwnd, targetCmd.VisibleRect, immediate: true);
+            _animator.SetWindowTarget(hwnd, anchorVis, immediate: true);
         }
         else if (User32.IsZoomed(hwnd))
         {

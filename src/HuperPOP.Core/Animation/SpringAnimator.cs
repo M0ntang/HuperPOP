@@ -109,6 +109,21 @@ public sealed class SpringAnimator
     public RectPx? GetWindowCurrentRect(nint hwnd) =>
         _windows.TryGetValue(hwnd, out var s) ? s.Current.ToRoundedPx() : null;
 
+    public void ShiftWindowPosition(nint hwnd, double dx, double dy)
+    {
+        if (!_windows.TryGetValue(hwnd, out var state) || (dx == 0 && dy == 0))
+        {
+            return;
+        }
+
+        state.Current = state.Current with { X = state.Current.X + dx, Y = state.Current.Y + dy };
+        state.Target = new RectPx(
+            (int)Math.Round(state.Target.X + dx),
+            (int)Math.Round(state.Target.Y + dy),
+            state.Target.Width,
+            state.Target.Height);
+    }
+
     public void RemoveWindow(nint hwnd) => _windows.Remove(hwnd);
 
     public void Step(double dtSeconds, AnimationMode mode, double stiffness, double damping) =>

@@ -12,9 +12,25 @@ namespace HuperPOP.Core.Workspace;
 /// </summary>
 public sealed class WorkspaceManager
 {
+    private sealed record MinimizedSnapshot(
+        int WorkspaceId,
+        int ColumnIndex,
+        int RowIndex,
+        double WidthFraction,
+        bool IsMaximized,
+        bool WasStacked,
+        nint? StackSiblingHwnd,
+        WindowMode Mode,
+        RectPx? FloatingRect,
+        bool IsFloatingMaximized,
+        bool IsManuallyFloated,
+        bool IsManuallyTiled,
+        bool IsPinned);
+
     private readonly Dictionary<int, WorkspaceState> _workspaces = [];
     private readonly Dictionary<nint, int> _hwndToWorkspace = [];
     private readonly Dictionary<nint, ManagedWindow> _scratchpad = [];
+    private readonly Dictionary<nint, MinimizedSnapshot> _minimizedSnapshots = [];
     private readonly List<int> _history = [1];
     private int _historyCursor;
 
@@ -88,14 +104,27 @@ public sealed class WorkspaceManager
             return;
         }
 
-        int wsId = targetWorkspaceId is int id && _workspaces.ContainsKey(id) ? id : ActiveWorkspaceId;
+        MinimizedSnapshot? snap = _minimizedSnapshots.Remove(hwnd, out var savedSnap) ? savedSnap : null;
+        int wsId = snap is not null && _workspaces.ContainsKey(snap.WorkspaceId)
+            ? snap.WorkspaceId
+            : (targetWorkspaceId is int id && _workspaces.ContainsKey(id) ? id : ActiveWorkspaceId);
         var ws = _workspaces[wsId];
-        var win = new ManagedWindow(hwnd, title, processName, mode, frameInsets);
+        var effectiveMode = snap?.Mode ?? mode;
+        var win = new ManagedWindow(hwnd, title, processName, effectiveMode, frameInsets);
         var viewport = GetUsableViewport();
 
-        if (mode == WindowMode.Floating)
+        if (snap is not null)
         {
-            win.FloatingRect = currentRect ?? ComputeCenteredFloatingRect(viewport);
+            win.FloatingRect = snap.FloatingRect;
+            win.IsFloatingMaximized = snap.IsFloatingMaximized;
+            win.IsManuallyFloated = snap.IsManuallyFloated;
+            win.IsManuallyTiled = snap.IsManuallyTiled;
+            win.IsPinned = snap.IsPinned;
+        }
+
+        if (effectiveMode == WindowMode.Floating)
+        {
+            win.FloatingRect ??= currentRect ?? ComputeCenteredFloatingRect(viewport);
         }
         else if (ws.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D)
         {
@@ -105,18 +134,117 @@ public sealed class WorkspaceManager
         ws.Windows[hwnd] = win;
         _hwndToWorkspace[hwnd] = wsId;
 
-        if (mode == WindowMode.Tiled)
+        if (effectiveMode == WindowMode.Tiled)
         {
-            double colFrac = ComputeComplementaryColumnFraction(ws);
-            ws.Columns.Add(new StripColumn(colFrac, [hwnd]));
+            if (snap is not null)
+            {
+                bool restoredIntoStack = false;
+                if (snap.WasStacked &&
+                    snap.StackSiblingHwnd is nint sibling &&
+                    TryFindColumnIndex(ws, sibling, out int siblingColIdx, out _))
+                {
+                    var siblingHandles = ws.Columns[siblingColIdx].WindowHandles;
+                    int rowIdx = Math.Clamp(snap.RowIndex, 0, siblingHandles.Count);
+                    siblingHandles.Insert(rowIdx, hwnd);
+                    restoredIntoStack = true;
+                }
+
+                if (!restoredIntoStack)
+                {
+                    if (ws.Columns.Count == 1 && !ws.Columns[0].IsMaximized && ws.VisibleColumnCount == 2)
+                    {
+                        ws.Columns[0].WidthFraction = Math.Clamp(1.0 - snap.WidthFraction, 0.28, 0.72);
+                    }
+                    int insertIdx = Math.Clamp(snap.ColumnIndex, 0, ws.Columns.Count);
+                    ws.Columns.Insert(insertIdx, new StripColumn(Math.Clamp(snap.WidthFraction, 0.28, 1.0), [hwnd])
+                    {
+                        IsMaximized = snap.IsMaximized
+                    });
+                }
+            }
+            else
+            {
+                double colFrac = ComputeComplementaryColumnFraction(ws);
+                ws.Columns.Add(new StripColumn(colFrac, [hwnd]));
+            }
         }
 
         ws.FocusedHwnd = hwnd;
         EnsureFocusedVisibleInStrip(ws);
     }
 
-    public bool RemoveWindow(nint hwnd)
+    public bool MinimizeWindow(nint hwnd)
     {
+        if (_hwndToWorkspace.TryGetValue(hwnd, out int wsId) &&
+            _workspaces[wsId].Windows.TryGetValue(hwnd, out var win))
+        {
+            var ws = _workspaces[wsId];
+            TryFindColumnIndex(ws, hwnd, out int colIdx, out int rowIdx);
+            double widthFrac = colIdx >= 0 ? ws.Columns[colIdx].WidthFraction : Config.DefaultColumnWidthFraction;
+            bool isMax = colIdx >= 0 && ws.Columns[colIdx].IsMaximized;
+            bool wasStacked = colIdx >= 0 && ws.Columns[colIdx].WindowHandles.Count > 1;
+            nint? sibling = wasStacked
+                ? ws.Columns[colIdx].WindowHandles.FirstOrDefault(h => h != hwnd)
+                : null;
+
+            _minimizedSnapshots[hwnd] = new MinimizedSnapshot(
+                wsId,
+                Math.Max(0, colIdx),
+                Math.Max(0, rowIdx),
+                widthFrac,
+                isMax,
+                wasStacked,
+                sibling,
+                win.Mode,
+                win.FloatingRect,
+                win.IsFloatingMaximized,
+                win.IsManuallyFloated,
+                win.IsManuallyTiled,
+                win.IsPinned);
+
+            return RemoveWindowInternal(hwnd, preserveMinimizedSnapshot: true);
+        }
+
+        return RemoveWindow(hwnd);
+    }
+
+    public void PruneMinimizedSnapshots(Func<nint, bool> isAlive)
+    {
+        if (_minimizedSnapshots.Count == 0)
+        {
+            return;
+        }
+
+        List<nint>? stale = null;
+        foreach (nint hwnd in _minimizedSnapshots.Keys)
+        {
+            if (!isAlive(hwnd))
+            {
+                stale ??= [];
+                stale.Add(hwnd);
+            }
+        }
+
+        if (stale is null)
+        {
+            return;
+        }
+
+        foreach (nint hwnd in stale)
+        {
+            _minimizedSnapshots.Remove(hwnd);
+        }
+    }
+
+    public bool RemoveWindow(nint hwnd) => RemoveWindowInternal(hwnd, preserveMinimizedSnapshot: false);
+
+    private bool RemoveWindowInternal(nint hwnd, bool preserveMinimizedSnapshot)
+    {
+        if (!preserveMinimizedSnapshot)
+        {
+            _minimizedSnapshots.Remove(hwnd);
+        }
+
         if (_scratchpad.Remove(hwnd))
         {
             if (FocusedScratchpadHwnd == hwnd)
@@ -782,7 +910,7 @@ public sealed class WorkspaceManager
         return true;
     }
 
-    public bool ApplyTiledMinWidth(nint hwnd, int minVisibleWidthPx)
+    public bool ApplyTiledMinWidth(nint hwnd, int minVisibleWidthPx, IReadOnlySet<nint>? minClampedHwnds = null)
     {
         if (!_hwndToWorkspace.TryGetValue(hwnd, out int wsId))
         {
@@ -810,7 +938,10 @@ public sealed class WorkspaceManager
         }
 
         var activeCols = ScrollStripLayoutEngine.GetActiveColumns(ws);
-        if (activeCols.Count == 2)
+        bool neighborAlsoClamped = activeCols.Count == 2 && minClampedHwnds is not null &&
+            activeCols.Any(c => !c.TiledHandles.Contains(hwnd) && c.TiledHandles.Any(h => minClampedHwnds.Contains(h)));
+
+        if (activeCols.Count == 2 && !neighborAlsoClamped && 1.0 - neededFraction >= 0.28)
         {
             ResizePairedColumnWidth(hwnd, neededFraction, draggedLeftEdge: false);
         }

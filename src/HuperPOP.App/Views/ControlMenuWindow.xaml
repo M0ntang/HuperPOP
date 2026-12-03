@@ -325,6 +325,14 @@
                                     <Slider x:Name="SldGapsOut" AutomationProperties.AutomationId="SldGapsOut" Minimum="0" Maximum="24" TickFrequency="2" IsSnapToTickEnabled="True" ValueChanged="SettingControl_Changed" />
                                 </StackPanel>
                             </Grid>
+
+                            <StackPanel Margin="0,10,0,0">
+                                <DockPanel Margin="0,0,0,4">
+                                    <TextBlock Text="Дистанция магнита ленты к стыку" FontSize="12" Foreground="{DynamicResource HuperTextSecondaryBrush}" />
+                                    <TextBlock x:Name="TxtMagnetPxVal" DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource HuperAccentBrush}" />
+                                </DockPanel>
+                                <Slider x:Name="SldMagnetPx" AutomationProperties.AutomationId="SldMagnetPx" Minimum="0" Maximum="360" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="SettingControl_Changed" />
+                            </StackPanel>
                         </StackPanel>
                     </Border>
 
@@ -340,9 +348,9 @@
                                 • Alt + Колесико: плавное непрерывное скольжение ленты (с мягким магнитом у стыков)&#x0a;
                                 • Ctrl + Alt + 1..4: 1 / 2 / 3 столбца или 4 — сетка 2×2 (четыре прямоугольника)&#x0a;
                                 • Alt + 1..9 / Alt + Shift + 1..9: рабочие столы / перенести окно и перейти за ним&#x0a;
-                                • Alt + Боковые кнопки мыши: переход по столам в порядке использования (назад / вперёд)&#x0a;
+                                • Alt + Боковые кнопки мыши (Назад / Вперёд): то же, что Alt + ← / → (+ Shift — переместить окно)&#x0a;
                                 • Ctrl + Shift + Пробел (или Alt + Shift + Пробел / Alt + V): мгновенное летающее окно (поверх всех, без меню)&#x0a;
-                                • Кнопка разворота Windows / Alt + F: во весь экран (без рывков, для обычных и летающих окон; ленту можно листать)&#x0a;
+                                • Кнопка разворота Windows / Alt + F: во весь экран без рывков (для плавающего кнопка Windows переводит его в плитку)&#x0a;
                                 • Alt + Shift + F: полноэкранный режим поверх панели задач&#x0a;
                                 • Перетаскивание за заголовок / Alt + ЛКМ: обмен окон местами на рабочем столе&#x0a;
                                 • Край окна или Alt + ПКМ: живое синхронное изменение ширины соседних окон&#x0a;

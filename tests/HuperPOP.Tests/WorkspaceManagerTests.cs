@@ -388,4 +388,39 @@ public sealed class WorkspaceManagerTests
         mgr.TrySoftMagneticSnap(76.0);
         Assert.True(ws.Columns[2].WidthFraction <= 0.66);
     }
+
+    [Fact]
+    public void MinimizeWindow_AndAdopt_RestoresExactColumnIndexAndWidthFraction()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "W3", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.ResizePairedColumnWidth(2, 0.36, draggedLeftEdge: true);
+
+        Assert.True(mgr.MinimizeWindow(2));
+        var ws = mgr.GetWorkspace(1);
+        Assert.Equal([1L, 3L], ws.Columns.Select(c => (long)c.WindowHandles[0]).ToArray());
+
+        // Restoring W2 must place it back at index 1 between W1 and W3 with its prior width fraction!
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        Assert.Equal([1L, 2L, 3L], ws.Columns.Select(c => (long)c.WindowHandles[0]).ToArray());
+        Assert.Equal(0.36, ws.Columns[1].WidthFraction, precision: 3);
+    }
+
+    [Fact]
+    public void ApplyTiledMinWidth_WhenNeighborAlsoClamped_ExpandsWithoutCrushingNeighbor()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "Antigravity", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "Spotify", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        var clampedSet = new HashSet<nint> { 1, 2 };
+        Assert.True(mgr.ApplyTiledMinWidth(2, 1050, clampedSet));
+
+        var ws = mgr.GetWorkspace(1);
+        Assert.Equal(0.5, ws.Columns[0].WidthFraction, precision: 3);
+        Assert.True(ws.Columns[1].WidthFraction >= 1050.0 / WorkArea.Width - 0.005);
+        Assert.True(ws.TargetScrollX > 0);
+    }
 }

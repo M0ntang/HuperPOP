@@ -186,25 +186,35 @@ public sealed class WindowPositioner
 
             bool insetChanged = false;
             var effectiveCmd = cmd;
-            if (!isScrolling && !needsShow && cmd.Kind == PlacementKind.Visible && cmd.Mode != WindowMode.Fullscreen)
+            bool hasActual = User32.GetWindowRect(cmd.Hwnd, out RECT actual);
+            var target = effectiveCmd.SetWindowPosRect;
+
+            if (!isScrolling &&
+                !needsShow &&
+                hasActual &&
+                IsRectWithinTolerance(actual, target) &&
+                cmd.Kind == PlacementKind.Visible &&
+                cmd.Mode != WindowMode.Fullscreen)
             {
                 long nowTick = Environment.TickCount64;
-                if (!_lastInsetRefreshTickMs.TryGetValue(cmd.Hwnd, out long prevTick) || nowTick - prevTick >= 450)
+                if (!_lastInsetRefreshTickMs.TryGetValue(cmd.Hwnd, out long prevTick) || nowTick - prevTick >= 600)
                 {
                     _lastInsetRefreshTickMs[cmd.Hwnd] = nowTick;
-                    var freshInsets = QueryExtendedFrameDelta(cmd.Hwnd);
-                    if (freshInsets != cmd.Insets)
+                    if (!User32.IsZoomed(cmd.Hwnd))
                     {
-                        refreshedInsets.Add((cmd.Hwnd, freshInsets));
-                        effectiveCmd = cmd with { Insets = freshInsets };
-                        _lastAppliedRects.Remove(cmd.Hwnd);
-                        insetChanged = true;
+                        var freshInsets = QueryExtendedFrameDelta(cmd.Hwnd);
+                        if (freshInsets != cmd.Insets)
+                        {
+                            refreshedInsets.Add((cmd.Hwnd, freshInsets));
+                            effectiveCmd = cmd with { Insets = freshInsets };
+                            target = effectiveCmd.SetWindowPosRect;
+                            _lastAppliedRects.Remove(cmd.Hwnd);
+                            insetChanged = true;
+                        }
                     }
                 }
             }
 
-            var target = effectiveCmd.SetWindowPosRect;
-            bool hasActual = User32.GetWindowRect(cmd.Hwnd, out RECT actual);
             if (!needsShow &&
                 !insetChanged &&
                 _lastAppliedRects.TryGetValue(cmd.Hwnd, out var cached) &&
