@@ -10,7 +10,8 @@ public sealed record ApplyPlacementsResult(
     IReadOnlyList<nint> AccessDeniedHwnds,
     IReadOnlyList<nint> UnresizableHwnds,
     IReadOnlyList<(nint Hwnd, FrameInsets UpdatedInsets)> UpdatedInsets,
-    IReadOnlyList<nint> ZoomedHwnds);
+    IReadOnlyList<nint> ZoomedHwnds,
+    IReadOnlyList<(nint Hwnd, int MinVisibleWidthPx)> ClampedMinWidths);
 
 /// <summary>
 /// High-performance Win32 window mover/resizer using DWM extended-frame compensation,
@@ -26,6 +27,10 @@ public sealed class WindowPositioner
     private readonly HashSet<nint> _hiddenByWm = [];
     private readonly Dictionary<nint, long> _lastWmHideTickMs = [];
     private readonly Dictionary<nint, long> _lastWmShowTickMs = [];
+    private readonly Dictionary<nint, long> _lastInsetRefreshTickMs = [];
+    private readonly Dictionary<nint, int> _minWidthClampCounts = [];
+
+    public void InvalidateRectCache(nint hwnd) => _lastAppliedRects.Remove(hwnd);
 
     public bool IsHiddenByWm(nint hwnd) => _hiddenByWm.Contains(hwnd);
     public bool WasRecentlyHiddenByWm(nint hwnd, long windowMs = 600) =>
@@ -88,20 +93,24 @@ public sealed class WindowPositioner
     {
         _lastAppliedRects.Remove(hwnd);
         _sizeMismatchCounts.Remove(hwnd);
+        _minWidthClampCounts.Remove(hwnd);
         _lastCornerPref.Remove(hwnd);
         _hiddenByWm.Remove(hwnd);
         _lastWmHideTickMs.Remove(hwnd);
         _lastWmShowTickMs.Remove(hwnd);
+        _lastInsetRefreshTickMs.Remove(hwnd);
     }
 
     public void ClearCache()
     {
         _lastAppliedRects.Clear();
         _sizeMismatchCounts.Clear();
+        _minWidthClampCounts.Clear();
         _lastCornerPref.Clear();
         _hiddenByWm.Clear();
         _lastWmHideTickMs.Clear();
         _lastWmShowTickMs.Clear();
+        _lastInsetRefreshTickMs.Clear();
     }
 
     public ApplyPlacementsResult ApplyPlacements(
@@ -113,10 +122,11 @@ public sealed class WindowPositioner
         var unresizable = new List<nint>();
         var refreshedInsets = new List<(nint, FrameInsets)>();
         var zoomedHwnds = new List<nint>();
+        var clampedMinWidths = new List<(nint, int)>();
 
         if (commands.Count == 0)
         {
-            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds);
+            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds, clampedMinWidths);
         }
 
         var pending = new List<(WindowPlacementCommand Cmd, RectPx Target, bool SameSize, bool NeedsShow)>(commands.Count);
@@ -174,25 +184,46 @@ public sealed class WindowPositioner
                 continue;
             }
 
-            var target = cmd.SetWindowPosRect;
+            bool insetChanged = false;
+            var effectiveCmd = cmd;
+            if (!isScrolling && !needsShow && cmd.Kind == PlacementKind.Visible && cmd.Mode != WindowMode.Fullscreen)
+            {
+                long nowTick = Environment.TickCount64;
+                if (!_lastInsetRefreshTickMs.TryGetValue(cmd.Hwnd, out long prevTick) || nowTick - prevTick >= 450)
+                {
+                    _lastInsetRefreshTickMs[cmd.Hwnd] = nowTick;
+                    var freshInsets = QueryExtendedFrameDelta(cmd.Hwnd);
+                    if (freshInsets != cmd.Insets)
+                    {
+                        refreshedInsets.Add((cmd.Hwnd, freshInsets));
+                        effectiveCmd = cmd with { Insets = freshInsets };
+                        _lastAppliedRects.Remove(cmd.Hwnd);
+                        insetChanged = true;
+                    }
+                }
+            }
+
+            var target = effectiveCmd.SetWindowPosRect;
             bool hasActual = User32.GetWindowRect(cmd.Hwnd, out RECT actual);
             if (!needsShow &&
+                !insetChanged &&
                 _lastAppliedRects.TryGetValue(cmd.Hwnd, out var cached) &&
                 cached == target &&
                 hasActual &&
                 IsRectWithinTolerance(actual, target))
             {
                 _sizeMismatchCounts.Remove(cmd.Hwnd);
+                _minWidthClampCounts.Remove(cmd.Hwnd);
                 continue;
             }
 
             bool sameSize = hasActual && actual.Width == target.Width && actual.Height == target.Height;
-            pending.Add((cmd, target, sameSize, needsShow));
+            pending.Add((effectiveCmd, target, sameSize, needsShow));
         }
 
         if (pending.Count == 0)
         {
-            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds);
+            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds, clampedMinWidths);
         }
 
         uint baseFlags =
@@ -227,10 +258,10 @@ public sealed class WindowPositioner
                 _lastAppliedRects[cmd.Hwnd] = rect;
                 if (!isScrolling)
                 {
-                    CheckFixedSizeConstraint(cmd, rect, unresizable);
+                    CheckFixedSizeConstraint(cmd, rect, unresizable, clampedMinWidths);
                 }
             }
-            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds);
+            return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds, clampedMinWidths);
         }
 
         // UIPI / single-HWND fallback: apply individually with SWP_ASYNCWINDOWPOS when not showing.
@@ -244,7 +275,7 @@ public sealed class WindowPositioner
                 _lastAppliedRects[cmd.Hwnd] = rect;
                 if (!isScrolling)
                 {
-                    CheckFixedSizeConstraint(cmd, rect, unresizable);
+                    CheckFixedSizeConstraint(cmd, rect, unresizable, clampedMinWidths);
                 }
             }
             else if (Marshal.GetLastWin32Error() == ErrorAccessDenied)
@@ -253,7 +284,7 @@ public sealed class WindowPositioner
             }
         }
 
-        return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds);
+        return new ApplyPlacementsResult(denied, unresizable, refreshedInsets, zoomedHwnds, clampedMinWidths);
     }
 
     /// <summary>
@@ -319,6 +350,8 @@ public sealed class WindowPositioner
         }
     }
 
+    public void SyncWindowAppearance(WindowPlacementCommand cmd) => SyncCornerAndZOrder(cmd);
+
     private void SyncCornerAndZOrder(WindowPlacementCommand cmd)
     {
         bool isFloatingLayer = cmd.Mode is WindowMode.Floating or WindowMode.Scratchpad;
@@ -343,7 +376,11 @@ public sealed class WindowPositioner
         }
     }
 
-    private void CheckFixedSizeConstraint(WindowPlacementCommand cmd, RectPx target, List<nint> unresizable)
+    private void CheckFixedSizeConstraint(
+        WindowPlacementCommand cmd,
+        RectPx target,
+        List<nint> unresizable,
+        List<(nint Hwnd, int MinVisibleWidthPx)> clampedMinWidths)
     {
         if (cmd.Kind != PlacementKind.Visible || !User32.GetWindowRect(cmd.Hwnd, out RECT actual))
         {
@@ -354,6 +391,7 @@ public sealed class WindowPositioner
         int dh = Math.Abs(target.Height - actual.Height);
         if (dw > 100 || dh > 100)
         {
+            _minWidthClampCounts.Remove(cmd.Hwnd);
             int count = _sizeMismatchCounts.GetValueOrDefault(cmd.Hwnd) + 1;
             _sizeMismatchCounts[cmd.Hwnd] = count;
             if (count >= 4)
@@ -365,6 +403,23 @@ public sealed class WindowPositioner
         else
         {
             _sizeMismatchCounts.Remove(cmd.Hwnd);
+            if (cmd.Mode == WindowMode.Tiled &&
+                QueryVisibleBounds(cmd.Hwnd) is { } actualVis &&
+                actualVis.Width > cmd.VisibleRect.Width + 6 &&
+                dw <= 100)
+            {
+                int clampCount = _minWidthClampCounts.GetValueOrDefault(cmd.Hwnd) + 1;
+                _minWidthClampCounts[cmd.Hwnd] = clampCount;
+                if (clampCount >= 3)
+                {
+                    _minWidthClampCounts.Remove(cmd.Hwnd);
+                    clampedMinWidths.Add((cmd.Hwnd, actualVis.Width));
+                }
+            }
+            else
+            {
+                _minWidthClampCounts.Remove(cmd.Hwnd);
+            }
         }
     }
 

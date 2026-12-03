@@ -765,6 +765,46 @@ public sealed class WorkspaceManager
         return true;
     }
 
+    public bool ApplyTiledMinWidth(nint hwnd, int minVisibleWidthPx)
+    {
+        if (!_hwndToWorkspace.TryGetValue(hwnd, out int wsId))
+        {
+            return false;
+        }
+
+        var ws = _workspaces[wsId];
+        if (!ws.Windows.TryGetValue(hwnd, out var win) || win.Mode != WindowMode.Tiled)
+        {
+            return false;
+        }
+
+        if (!TryFindColumnIndex(ws, hwnd, out int colIdx, out _))
+        {
+            return false;
+        }
+
+        var viewport = GetUsableViewport();
+        double vpW = Math.Max(400, viewport.Width);
+        double neededFraction = Math.Clamp((minVisibleWidthPx + Config.GapsIn) / (double)(vpW + Config.GapsIn), 0.2, 1.0);
+        var col = ws.Columns[colIdx];
+        if (col.IsMaximized || col.WidthFraction >= neededFraction - 0.005)
+        {
+            return false;
+        }
+
+        var activeCols = ScrollStripLayoutEngine.GetActiveColumns(ws);
+        if (activeCols.Count == 2)
+        {
+            ResizePairedColumnWidth(hwnd, neededFraction, draggedLeftEdge: false);
+        }
+        else
+        {
+            col.WidthFraction = neededFraction;
+            EnsureFocusedVisibleInStrip(ws);
+        }
+        return true;
+    }
+
     public void CenterFocusedColumn()
     {
         var ws = ActiveWorkspace;

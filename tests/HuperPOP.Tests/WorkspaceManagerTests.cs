@@ -348,4 +348,23 @@ public sealed class WorkspaceManagerTests
         Assert.Equal(floatRect, restoredCmd.VisibleRect);
         Assert.False(restoredCmd.IsMaximizedVisual);
     }
+
+    [Fact]
+    public void ApplyTiledMinWidth_ExpandsColumnAndPreventsNeighborOverlap()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        Assert.True(mgr.ApplyTiledMinWidth(1, 1040));
+        var placements = mgr.ComputeTargetPlacements()
+            .Where(p => p.Kind == PlacementKind.Visible)
+            .OrderBy(p => p.VisibleRect.X)
+            .ToList();
+
+        Assert.Equal(2, placements.Count);
+        Assert.True(placements[0].VisibleRect.Width >= 1040);
+        Assert.Equal(placements[0].VisibleRect.Right, placements[1].VisibleRect.X);
+        Assert.Equal(WorkArea.Right, placements[1].VisibleRect.Right);
+    }
 }

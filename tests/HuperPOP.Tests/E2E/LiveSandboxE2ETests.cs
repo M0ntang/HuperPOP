@@ -278,7 +278,11 @@ public sealed class LiveSandboxE2ETests
             var rFloatRestored = await WaitForRectAsync(host.Hwnds[0], r => r.Width == rFloatInit.Width && r.Height == rFloatInit.Height);
             Assert.Equal(rFloatInit, rFloatRestored);
 
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
+            // Clicking Windows Maximize (SW_MAXIMIZE = 3) on a floating window docks it back into a Tiled strip cell!
+            User32.ShowWindow(host.Hwnds[0], 3);
+            Assert.True(await WaitForConditionAsync(() =>
+                !User32.IsZoomed(host.Hwnds[0]) &&
+                ((long)User32.GetWindowLongPtr(host.Hwnds[0], Win32Constants.GWL_EXSTYLE) & Win32Constants.WS_EX_TOPMOST) == 0));
             await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2 && r.Right == mon.WorkArea.Right);
 
             // 7. Zero-jitter workspace hide via SWP_HIDEWINDOW -> clean restore on switch back -> rescue on exit
