@@ -68,6 +68,7 @@ public sealed partial class HuperEngineService : IDisposable
     private long _lastWheelScrollTickMs;
     private long _lastScrollEndTickMs;
     private volatile bool _pendingSoftMagnetSnap;
+    private volatile bool _magnetPullActive;
     private volatile bool _pendingScrollSettleVerify;
     private volatile bool _applyingNativeNeighborResize;
     private Func<bool>? _isOverlayVisible;
@@ -452,12 +453,15 @@ public sealed partial class HuperEngineService : IDisposable
                     {
                         bool hiddenOrInactiveWs = _positioner.IsHiddenByWm(ev.Hwnd) ||
                                                   !_workspace.ActiveWorkspace.Windows.ContainsKey(ev.Hwnd);
-                        _workspace.SetFocus(ev.Hwnd, ensureScroll: hiddenOrInactiveWs);
+                        bool wasHoverOrSelfFocus = ev.Hwnd == _lastProgrammaticFocusHwnd &&
+                                                   Environment.TickCount64 - _lastProgrammaticFocusTickMs < 250;
+                        double prevScrollX = _workspace.ActiveWorkspace.TargetScrollX;
+                        _workspace.SetFocus(ev.Hwnd, ensureScroll: hiddenOrInactiveWs || !wasHoverOrSelfFocus);
                         ApplyFocusStylingLocked(_workspace.GetFocusedHwnd());
                         EnsureFloatingWindowsTopMostLocked();
-                        if (hiddenOrInactiveWs)
+                        if (hiddenOrInactiveWs || Math.Abs(_workspace.ActiveWorkspace.TargetScrollX - prevScrollX) > 0.5)
                         {
-                            ScheduleLayoutSyncLocked(immediate: true);
+                            ScheduleLayoutSyncLocked(immediate: hiddenOrInactiveWs);
                         }
                         changed = true;
                     }
@@ -735,10 +739,12 @@ public sealed partial class HuperEngineService : IDisposable
                 case InputCommandKind.ScrollStripPixels:
                     _workspace.ScrollStripByPixels(cmd.DoubleX);
                     _lastWheelScrollTickMs = Environment.TickCount64;
+                    _magnetPullActive = false;
                     _pendingSoftMagnetSnap = true;
                     break;
                 case InputCommandKind.ScrollStripSnap:
                     _pendingSoftMagnetSnap = false;
+                    _magnetPullActive = false;
                     _workspace.ScrollStripStepSnap(cmd.IntArg);
                     break;
                 case InputCommandKind.PanCanvas:
@@ -966,17 +972,21 @@ public sealed partial class HuperEngineService : IDisposable
             lock (_sync)
             {
                 if (_pendingSoftMagnetSnap &&
-                    !_animator.IsAnimating &&
                     !_layoutDirty &&
-                    Environment.TickCount64 - _lastWheelScrollTickMs >= 160)
+                    Environment.TickCount64 - _lastWheelScrollTickMs >= Config.ScrollMagnetDelayMs)
                 {
-                    _pendingSoftMagnetSnap = false;
-                    int magnetPx = Config.ScrollMagnetThresholdPx;
-                    if (magnetPx > 0 && _workspace.TrySoftMagneticSnap(magnetPx))
+                    var active = _workspace.ActiveWorkspace;
+                    double remaining = Math.Abs(active.ScrollX - active.TargetScrollX);
+                    if (!_animator.IsAnimating || remaining <= 14.0)
                     {
-                        var active = _workspace.ActiveWorkspace;
-                        _animator.SetScrollTarget(active.Id, active.TargetScrollX, active.TargetScrollY, Config.AnimationMode == AnimationMode.Instant);
-                        _layoutDirty = true;
+                        _pendingSoftMagnetSnap = false;
+                        int magnetPx = Config.ScrollMagnetThresholdPx;
+                        if (magnetPx > 0 && _workspace.TrySoftMagneticSnap(magnetPx))
+                        {
+                            _magnetPullActive = true;
+                            _animator.SetScrollTarget(active.Id, active.TargetScrollX, active.TargetScrollY, Config.AnimationMode == AnimationMode.Instant);
+                            _layoutDirty = true;
+                        }
                     }
                 }
                 if (_pendingScrollSettleVerify &&
@@ -1057,7 +1067,13 @@ public sealed partial class HuperEngineService : IDisposable
             }
         }
 
-        _animator.Step(dt, instant ? AnimationMode.Instant : Config.AnimationMode, Config.SpringStiffness, Config.SpringDamping, Config.ScrollSpringStiffness, Config.ScrollSpringDamping);
+        double scrK = _magnetPullActive
+            ? Math.Clamp(Config.ScrollMagnetStiffness, 120.0, 1200.0)
+            : Config.ScrollSpringStiffness;
+        double scrC = _magnetPullActive
+            ? 2.0 * Math.Sqrt(scrK)
+            : Config.ScrollSpringDamping;
+        _animator.Step(dt, instant ? AnimationMode.Instant : Config.AnimationMode, Config.SpringStiffness, Config.SpringDamping, scrK, scrC);
 
         var (animX, animY) = _animator.GetScroll(active.Id);
         active.ScrollX = animX;
@@ -1089,8 +1105,13 @@ public sealed partial class HuperEngineService : IDisposable
         bool anyAnimating = !instant && (_animator.IsAnimating || scrollMoving);
         if (scrollWasMoving && !scrollMoving && !instant)
         {
+            _magnetPullActive = false;
             _lastScrollEndTickMs = Environment.TickCount64;
             _pendingScrollSettleVerify = true;
+        }
+        else if (!scrollMoving)
+        {
+            _magnetPullActive = false;
         }
 
         var finalCommands = new List<WindowPlacementCommand>(frameCommands.Count);

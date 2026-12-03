@@ -33,13 +33,15 @@ public sealed record WindowRule(
 /// </summary>
 public sealed record HuperConfig
 {
-    public int ConfigVersion { get; init; } = 6;
+    public int ConfigVersion { get; init; } = 7;
     public int GapsIn { get; init; } = 0;
     public int GapsOut { get; init; } = 0;
     public double DefaultColumnWidthFraction { get; init; } = 0.5;
     public double[] WidthPresets { get; init; } = [0.333333, 0.5, 0.666667, 1.0];
     public int WheelScrollStepPx { get; init; } = 180;
     public int ScrollMagnetThresholdPx { get; init; } = 140;
+    public double ScrollMagnetStiffness { get; init; } = 420.0;
+    public int ScrollMagnetDelayMs { get; init; } = 75;
     public double SpringStiffness { get; init; } = 450.0;
     public double SpringDamping { get; init; } = 44.0;
     public double ScrollSpringStiffness { get; init; } = 130.0;

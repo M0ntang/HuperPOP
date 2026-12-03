@@ -71,4 +71,23 @@ public sealed class SpringAnimatorTests
         Assert.Equal(beforeShift.X - 40, afterShift.X);
         Assert.Equal(beforeShift.Width, afterShift.Width);
     }
+
+    [Fact]
+    public void SpringAnimator_HigherMagnetStiffness_ConvergesFasterToSeam()
+    {
+        var slow = new SpringAnimator();
+        var fast = new SpringAnimator();
+        slow.SetScrollTarget(1, 0, 0, immediate: true);
+        fast.SetScrollTarget(1, 0, 0, immediate: true);
+        slow.SetScrollTarget(1, 140, 0, immediate: false);
+        fast.SetScrollTarget(1, 140, 0, immediate: false);
+
+        for (int i = 0; i < 6; i++)
+        {
+            slow.Step(1.0 / 60.0, AnimationMode.Spring, 450, 44, 130, 22.8);
+            fast.Step(1.0 / 60.0, AnimationMode.Spring, 450, 44, 420, 2.0 * Math.Sqrt(420));
+        }
+
+        Assert.True(fast.GetScroll(1).X > slow.GetScroll(1).X);
+    }
 }

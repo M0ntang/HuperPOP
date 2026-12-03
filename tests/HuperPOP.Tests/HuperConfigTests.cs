@@ -12,11 +12,13 @@ public sealed class HuperConfigTests
     {
         var config = new HuperConfig();
 
-        Assert.Equal(6, config.ConfigVersion);
+        Assert.Equal(7, config.ConfigVersion);
         Assert.Equal(0, config.GapsIn);
         Assert.Equal(0, config.GapsOut);
         Assert.Equal(180, config.WheelScrollStepPx);
         Assert.Equal(140, config.ScrollMagnetThresholdPx);
+        Assert.Equal(420.0, config.ScrollMagnetStiffness);
+        Assert.Equal(75, config.ScrollMagnetDelayMs);
         Assert.Equal(130.0, config.ScrollSpringStiffness);
         Assert.Equal(22.8, config.ScrollSpringDamping);
         Assert.Equal(0.5, config.DefaultColumnWidthFraction);

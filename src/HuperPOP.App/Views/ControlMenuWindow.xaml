@@ -326,13 +326,27 @@
                                 </StackPanel>
                             </Grid>
 
-                            <StackPanel Margin="0,10,0,0">
-                                <DockPanel Margin="0,0,0,4">
-                                    <TextBlock Text="Дистанция магнита ленты к стыку" FontSize="12" Foreground="{DynamicResource HuperTextSecondaryBrush}" />
-                                    <TextBlock x:Name="TxtMagnetPxVal" DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource HuperAccentBrush}" />
-                                </DockPanel>
-                                <Slider x:Name="SldMagnetPx" AutomationProperties.AutomationId="SldMagnetPx" Minimum="0" Maximum="360" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="SettingControl_Changed" />
-                            </StackPanel>
+                            <Grid Margin="0,10,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="16" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0">
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock Text="Дистанция магнита ленты к стыку" FontSize="12" Foreground="{DynamicResource HuperTextSecondaryBrush}" />
+                                        <TextBlock x:Name="TxtMagnetPxVal" DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource HuperAccentBrush}" />
+                                    </DockPanel>
+                                    <Slider x:Name="SldMagnetPx" AutomationProperties.AutomationId="SldMagnetPx" Minimum="0" Maximum="360" TickFrequency="10" IsSnapToTickEnabled="True" ValueChanged="SettingControl_Changed" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="2">
+                                    <DockPanel Margin="0,0,0,4">
+                                        <TextBlock Text="Скорость примагничивания" FontSize="12" Foreground="{DynamicResource HuperTextSecondaryBrush}" />
+                                        <TextBlock x:Name="TxtMagnetSpeedVal" DockPanel.Dock="Right" HorizontalAlignment="Right" FontSize="12" Foreground="{DynamicResource HuperAccentBrush}" />
+                                    </DockPanel>
+                                    <Slider x:Name="SldMagnetSpeed" AutomationProperties.AutomationId="SldMagnetSpeed" Minimum="150" Maximum="900" TickFrequency="30" IsSnapToTickEnabled="True" ValueChanged="SettingControl_Changed" />
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Border>
 

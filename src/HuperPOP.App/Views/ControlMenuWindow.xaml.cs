@@ -86,6 +86,7 @@ public partial class ControlMenuWindow : Window
             CmbAnimMode.SelectedItem = cfg.AnimationMode;
             SldWheelStep.Value = cfg.WheelScrollStepPx;
             SldMagnetPx.Value = cfg.ScrollMagnetThresholdPx;
+            SldMagnetSpeed.Value = cfg.ScrollMagnetStiffness;
             SldGapsIn.Value = cfg.GapsIn;
             SldGapsOut.Value = cfg.GapsOut;
             UpdateValueLabels();
@@ -247,11 +248,12 @@ public partial class ControlMenuWindow : Window
         TxtWheelStepVal.Text = $"{(int)SldWheelStep.Value} px";
         int mag = (int)SldMagnetPx.Value;
         TxtMagnetPxVal.Text = mag <= 0 ? "Выкл" : $"{mag} px";
+        TxtMagnetSpeedVal.Text = $"{(int)SldMagnetSpeed.Value}";
     }
 
     private void SettingControl_Changed(object sender, RoutedEventArgs e)
     {
-        if (_loading || !IsInitialized || SldGapsIn is null || SldGapsOut is null || SldWheelStep is null || SldMagnetPx is null) return;
+        if (_loading || !IsInitialized || SldGapsIn is null || SldGapsOut is null || SldWheelStep is null || SldMagnetPx is null || SldMagnetSpeed is null) return;
         UpdateValueLabels();
 
         var updated = _configService.Current with
@@ -260,6 +262,7 @@ public partial class ControlMenuWindow : Window
             GapsOut = (int)SldGapsOut.Value,
             WheelScrollStepPx = (int)SldWheelStep.Value,
             ScrollMagnetThresholdPx = (int)SldMagnetPx.Value,
+            ScrollMagnetStiffness = SldMagnetSpeed.Value,
             AnimationMode = CmbAnimMode.SelectedItem is AnimationMode m ? m : AnimationMode.Spring,
             EnableActiveWindowBorder = ChkActiveBorder.IsChecked == true,
             EnableFocusFollowsMouse = ChkFocusFollowsMouse.IsChecked == true,
