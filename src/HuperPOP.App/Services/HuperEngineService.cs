@@ -50,6 +50,7 @@ public sealed partial class HuperEngineService : IDisposable
     private volatile bool _running;
     private volatile bool _layoutDirty;
     private nint? _lastStyledFocusHwnd;
+    private uint _lastAppliedBorderColorRef;
     private nint _dragHwnd;
     private RectPx _dragStartRect;
     private int _dragAccumX;
@@ -57,6 +58,9 @@ public sealed partial class HuperEngineService : IDisposable
     private nint _nativeResizeHwnd;
     private RectPx _nativeResizeStartRect;
     private int _nativeResizeLastWidth;
+    private bool _nativeMoveWasResize;
+    private long _lastLiveSwapTickMs;
+    private readonly Dictionary<nint, long> _lastMaxToggleTickMs = [];
     private volatile bool _applyingNativeNeighborResize;
     private Func<bool>? _isOverlayVisible;
     private FluentThemeColors _theme;
@@ -96,6 +100,11 @@ public sealed partial class HuperEngineService : IDisposable
         _conflictingWm = string.IsNullOrWhiteSpace(_options.SandboxPrefix)
             ? ConflictingWmDetector.DetectRunningConflict()?.ProcessName
             : null;
+
+        if (string.IsNullOrWhiteSpace(_options.SandboxPrefix))
+        {
+            DisableWindowsEdgeSnap();
+        }
 
         ScanAndAdoptInitialWindows();
 
@@ -195,17 +204,24 @@ public sealed partial class HuperEngineService : IDisposable
                 changed = true;
             }
 
-            // Purge windows that became invalid, minimized, cloaked, or hidden externally
+            // Purge windows that became invalid, minimized, or externally hidden/cloaked
             var toRemove = new List<nint>();
             foreach (var ws in _workspace.AllWorkspaces)
             {
                 foreach (var hwnd in ws.Windows.Keys)
                 {
-                    if (!User32.IsWindow(hwnd) || User32.IsIconic(hwnd) || !User32.IsWindowVisible(hwnd))
+                    bool hiddenByWm = _positioner.IsHiddenByWm(hwnd);
+                    if (!User32.IsWindow(hwnd) || User32.IsIconic(hwnd))
                     {
                         toRemove.Add(hwnd);
                     }
-                    else if (DwmApi.DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 && cloaked != 0)
+                    else if (!hiddenByWm && !User32.IsWindowVisible(hwnd))
+                    {
+                        toRemove.Add(hwnd);
+                    }
+                    else if (!hiddenByWm &&
+                             DwmApi.DwmGetWindowAttribute(hwnd, Win32Constants.DWMWA_CLOAKED, out int cloaked, sizeof(int)) == 0 &&
+                             cloaked != 0)
                     {
                         toRemove.Add(hwnd);
                     }
@@ -223,10 +239,12 @@ public sealed partial class HuperEngineService : IDisposable
             }
 
             // Adopt any newly eligible windows that appeared without a hook trigger
-            if (ScanAndAdoptInitialWindowsLocked() > 0)
+            if (ScanAndAdoptInitialWindowsLocked(setInitialFocus: false) > 0)
             {
                 changed = true;
             }
+
+            EnsureFloatingWindowsTopMostLocked();
 
             if (changed)
             {
@@ -244,12 +262,12 @@ public sealed partial class HuperEngineService : IDisposable
     {
         lock (_sync)
         {
-            ScanAndAdoptInitialWindowsLocked();
+            ScanAndAdoptInitialWindowsLocked(setInitialFocus: true);
             ApplyAnimatedStepLocked(0.0, forceImmediate: true);
         }
     }
 
-    private int ScanAndAdoptInitialWindowsLocked()
+    private int ScanAndAdoptInitialWindowsLocked(bool setInitialFocus = false)
     {
         int adopted = 0;
         var candidates = WindowScanner.EnumerateCandidateWindows().Reverse();
@@ -261,10 +279,13 @@ public sealed partial class HuperEngineService : IDisposable
             }
         }
 
-        nint fg = User32.GetForegroundWindow();
-        if (fg != 0 && _workspace.ContainsWindow(fg))
+        if (setInitialFocus)
         {
-            _workspace.SetFocus(fg);
+            nint fg = User32.GetForegroundWindow();
+            if (fg != 0 && _workspace.ContainsWindow(fg))
+            {
+                _workspace.SetFocus(fg);
+            }
         }
 
         return adopted;
@@ -327,14 +348,30 @@ public sealed partial class HuperEngineService : IDisposable
             {
                 case WindowLifecycleEventKind.ShownOrCreated:
                 case WindowLifecycleEventKind.Restored:
-                    if (TryAdoptWindowLocked(ev.Hwnd))
+                    if (_positioner.IsHiddenByWm(ev.Hwnd) &&
+                        _workspace.ContainsWindow(ev.Hwnd) &&
+                        User32.IsWindowVisible(ev.Hwnd))
+                    {
+                        _positioner.MarkUnhidden(ev.Hwnd);
+                        _workspace.SetFocus(ev.Hwnd, ensureScroll: true);
+                        ScheduleLayoutSyncLocked(immediate: true);
+                        changed = true;
+                    }
+                    else if (TryAdoptWindowLocked(ev.Hwnd))
                     {
                         ScheduleLayoutSyncLocked(immediate: false);
                         changed = true;
                     }
                     break;
 
-                case WindowLifecycleEventKind.DestroyedOrHidden:
+                case WindowLifecycleEventKind.Hidden:
+                    if (_positioner.WasRecentlyHiddenByWm(ev.Hwnd) || User32.IsWindowVisible(ev.Hwnd))
+                    {
+                        break;
+                    }
+                    goto case WindowLifecycleEventKind.Destroyed;
+
+                case WindowLifecycleEventKind.Destroyed:
                 case WindowLifecycleEventKind.Minimized:
                     if (_workspace.RemoveWindow(ev.Hwnd))
                     {
@@ -349,13 +386,21 @@ public sealed partial class HuperEngineService : IDisposable
                 case WindowLifecycleEventKind.ForegroundChanged:
                     if (_workspace.ContainsWindow(ev.Hwnd))
                     {
-                        _workspace.SetFocus(ev.Hwnd);
-                        ScheduleLayoutSyncLocked(immediate: false);
+                        bool hiddenOrInactiveWs = _positioner.IsHiddenByWm(ev.Hwnd) ||
+                                                  !_workspace.ActiveWorkspace.Windows.ContainsKey(ev.Hwnd);
+                        _workspace.SetFocus(ev.Hwnd, ensureScroll: hiddenOrInactiveWs);
+                        ApplyFocusStylingLocked(_workspace.GetFocusedHwnd());
+                        EnsureFloatingWindowsTopMostLocked();
+                        if (hiddenOrInactiveWs)
+                        {
+                            ScheduleLayoutSyncLocked(immediate: true);
+                        }
                         changed = true;
                     }
                     else if (TryAdoptWindowLocked(ev.Hwnd))
                     {
                         _workspace.SetFocus(ev.Hwnd);
+                        EnsureFloatingWindowsTopMostLocked();
                         ScheduleLayoutSyncLocked(immediate: false);
                         changed = true;
                     }
@@ -385,44 +430,108 @@ public sealed partial class HuperEngineService : IDisposable
                         _nativeResizeHwnd = ev.Hwnd;
                         _nativeResizeStartRect = startBounds;
                         _nativeResizeLastWidth = startBounds.Width;
+                        _nativeMoveWasResize = false;
+                        _lastLiveSwapTickMs = 0;
                     }
                     break;
 
                 case WindowLifecycleEventKind.LocationChanged:
-                    if (!_applyingNativeNeighborResize &&
-                        _nativeResizeHwnd == ev.Hwnd &&
+                    if (_nativeResizeHwnd != ev.Hwnd &&
                         _workspace.FindWindow(ev.Hwnd) is { Mode: WindowMode.Tiled } &&
-                        WindowPositioner.QueryVisibleBounds(ev.Hwnd) is { } curBounds &&
-                        Math.Abs(curBounds.Width - _nativeResizeLastWidth) >= 2)
+                        User32.IsZoomed(ev.Hwnd))
                     {
-                        _nativeResizeLastWidth = curBounds.Width;
-                        bool draggedLeftEdge = Math.Abs(curBounds.X - _nativeResizeStartRect.X) >
-                                               Math.Abs(curBounds.Right - _nativeResizeStartRect.Right) + 2;
-                        double vpW = Math.Max(400, _workspace.GetUsableViewport().Width);
-                        double newFrac = (curBounds.Width + Config.GapsIn) / (vpW + Config.GapsIn);
-                        _workspace.ResizePairedColumnWidth(ev.Hwnd, newFrac, draggedLeftEdge);
+                        if (TryHandleZoomedMaximizeLocked(ev.Hwnd))
+                        {
+                            ScheduleLayoutSyncLocked(immediate: false);
+                            changed = true;
+                        }
+                    }
+                    else if (!_applyingNativeNeighborResize &&
+                             _nativeResizeHwnd == ev.Hwnd &&
+                             _workspace.FindWindow(ev.Hwnd) is { Mode: WindowMode.Tiled } &&
+                             WindowPositioner.QueryVisibleBounds(ev.Hwnd) is { } curBounds)
+                    {
+                        if (Math.Abs(curBounds.Width - _nativeResizeLastWidth) >= 2)
+                        {
+                            _nativeMoveWasResize = true;
+                            _nativeResizeLastWidth = curBounds.Width;
+                            bool draggedLeftEdge = Math.Abs(curBounds.X - _nativeResizeStartRect.X) >
+                                                   Math.Abs(curBounds.Right - _nativeResizeStartRect.Right) + 2;
+                            double vpW = Math.Max(400, _workspace.GetUsableViewport().Width);
+                            double newFrac = (curBounds.Width + Config.GapsIn) / (vpW + Config.GapsIn);
+                            _workspace.ResizePairedColumnWidth(ev.Hwnd, newFrac, draggedLeftEdge);
 
-                        var targets = _workspace.ComputeTargetPlacements()
-                            .Where(c => c.Kind == PlacementKind.Visible && c.Hwnd != ev.Hwnd)
-                            .ToList();
-                        _applyingNativeNeighborResize = true;
-                        try
-                        {
-                            _positioner.ApplyPlacements(targets, skipHwnd: ev.Hwnd);
+                            var targets = _workspace.ComputeTargetPlacements()
+                                .Where(c => c.Kind == PlacementKind.Visible && c.Hwnd != ev.Hwnd)
+                                .ToList();
+                            _applyingNativeNeighborResize = true;
+                            try
+                            {
+                                _positioner.ApplyPlacements(targets, skipHwnd: ev.Hwnd);
+                            }
+                            finally
+                            {
+                                _applyingNativeNeighborResize = false;
+                            }
+                            ScheduleLayoutSyncLocked(immediate: true);
                         }
-                        finally
+                        else if (!_nativeMoveWasResize &&
+                                 (Math.Abs(curBounds.X - _nativeResizeStartRect.X) >= 16 ||
+                                  Math.Abs(curBounds.Y - _nativeResizeStartRect.Y) >= 16) &&
+                                 Environment.TickCount64 - _lastLiveSwapTickMs >= 220 &&
+                                 User32.GetCursorPos(out POINT cursorPt))
                         {
-                            _applyingNativeNeighborResize = false;
+                            var candidates = ComputeLiveFramePlacementsLocked(
+                                _workspace.ActiveWorkspace,
+                                _workspace.GetUsableViewport(),
+                                useTargetScroll: true);
+                            foreach (var other in candidates)
+                            {
+                                if (other.Hwnd == ev.Hwnd || other.Mode != WindowMode.Tiled || other.Kind != PlacementKind.Visible)
+                                {
+                                    continue;
+                                }
+
+                                int insetX = Math.Min(40, other.VisibleRect.Width / 8);
+                                if (cursorPt.X >= other.VisibleRect.X + insetX &&
+                                    cursorPt.X <= other.VisibleRect.Right - insetX &&
+                                    cursorPt.Y >= other.VisibleRect.Y &&
+                                    cursorPt.Y <= other.VisibleRect.Bottom)
+                                {
+                                    if (_workspace.SwapWindows(ev.Hwnd, other.Hwnd))
+                                    {
+                                        _lastLiveSwapTickMs = Environment.TickCount64;
+                                        _nativeResizeStartRect = other.VisibleRect;
+                                        var swappedTargets = _workspace.ComputeTargetPlacements()
+                                            .Where(c => c.Kind == PlacementKind.Visible && c.Hwnd != ev.Hwnd)
+                                            .ToList();
+                                        _applyingNativeNeighborResize = true;
+                                        try
+                                        {
+                                            _positioner.ApplyPlacements(swappedTargets, skipHwnd: ev.Hwnd);
+                                        }
+                                        finally
+                                        {
+                                            _applyingNativeNeighborResize = false;
+                                        }
+                                        _layoutDirty = true;
+                                        _wakeFrameLoop.Set();
+                                        changed = true;
+                                    }
+                                    break;
+                                }
+                            }
                         }
-                        ScheduleLayoutSyncLocked(immediate: true);
                     }
                     break;
 
                 case WindowLifecycleEventKind.MoveSizeEnded:
                     if (_nativeResizeHwnd == ev.Hwnd)
                     {
+                        bool wasResize = _nativeMoveWasResize;
                         _nativeResizeHwnd = 0;
-                        ScheduleLayoutSyncLocked(immediate: true);
+                        _nativeMoveWasResize = false;
+                        ScheduleLayoutSyncLocked(immediate: wasResize);
                         changed = true;
                     }
                     else if (_workspace.FindWindow(ev.Hwnd) is { } moved && moved.Mode == WindowMode.Floating)
@@ -475,6 +584,7 @@ public sealed partial class HuperEngineService : IDisposable
         bool focusIsFloating = false;
         bool hoverOnly = false;
         bool immediate = false;
+        bool activateShellIfEmpty = false;
 
         lock (_sync)
         {
@@ -483,17 +593,20 @@ public sealed partial class HuperEngineService : IDisposable
                 case InputCommandKind.SwitchWorkspace:
                     _workspace.SwitchWorkspace(cmd.IntArg);
                     focusToBringFront = _workspace.GetFocusedHwnd();
+                    activateShellIfEmpty = focusToBringFront is null or 0;
                     immediate = true;
                     break;
                 case InputCommandKind.MoveToWorkspace:
                     _workspace.MoveFocusedToWorkspace(cmd.IntArg);
                     focusToBringFront = _workspace.GetFocusedHwnd();
+                    activateShellIfEmpty = focusToBringFront is null or 0;
                     immediate = true;
                     break;
                 case InputCommandKind.WorkspaceHistoryBack:
                     if (_workspace.SwitchWorkspaceHistoryBack())
                     {
                         focusToBringFront = _workspace.GetFocusedHwnd();
+                        activateShellIfEmpty = focusToBringFront is null or 0;
                         immediate = true;
                     }
                     break;
@@ -501,6 +614,7 @@ public sealed partial class HuperEngineService : IDisposable
                     if (_workspace.SwitchWorkspaceHistoryForward())
                     {
                         focusToBringFront = _workspace.GetFocusedHwnd();
+                        activateShellIfEmpty = focusToBringFront is null or 0;
                         immediate = true;
                     }
                     break;
@@ -509,7 +623,12 @@ public sealed partial class HuperEngineService : IDisposable
                     immediate = true;
                     break;
                 case InputCommandKind.HoverPoint:
-                    if (!Config.EnableFocusFollowsMouse || _nativeResizeHwnd != 0 || _dragHwnd != 0 || _isOverlayVisible?.Invoke() == true)
+                    if (!Config.EnableFocusFollowsMouse ||
+                        _nativeResizeHwnd != 0 ||
+                        _dragHwnd != 0 ||
+                        _animator.IsAnimating ||
+                        _layoutDirty ||
+                        _isOverlayVisible?.Invoke() == true)
                     {
                         return;
                     }
@@ -535,6 +654,9 @@ public sealed partial class HuperEngineService : IDisposable
                 case InputCommandKind.ScrollStripPixels:
                     _workspace.ScrollStripByPixels(cmd.DoubleX);
                     break;
+                case InputCommandKind.ScrollStripSnap:
+                    _workspace.ScrollStripStepSnap(cmd.IntArg);
+                    break;
                 case InputCommandKind.PanCanvas:
                     _workspace.PanCanvas(cmd.DoubleX, cmd.DoubleY);
                     break;
@@ -550,11 +672,18 @@ public sealed partial class HuperEngineService : IDisposable
                 case InputCommandKind.CycleColumnWidth:
                     _workspace.CycleColumnWidth();
                     break;
+                case InputCommandKind.ToggleMaximizeColumn:
+                    _workspace.ToggleColumnMaximize(ResolveActiveManagedHwndLocked());
+                    focusToBringFront = _workspace.GetFocusedHwnd();
+                    break;
                 case InputCommandKind.CenterColumn:
                     _workspace.CenterFocusedColumn();
                     break;
                 case InputCommandKind.ToggleFloating:
-                    _workspace.ToggleFloating();
+                    nint? floatTarget = ResolveActiveManagedHwndLocked();
+                    _workspace.ToggleFloating(floatTarget);
+                    focusToBringFront = floatTarget ?? _workspace.GetFocusedHwnd();
+                    immediate = true;
                     break;
                 case InputCommandKind.ToggleFullscreen:
                     _workspace.ToggleFullscreen();
@@ -602,6 +731,15 @@ public sealed partial class HuperEngineService : IDisposable
         if (focusToBringFront is nint fh && fh != 0)
         {
             WindowPositioner.BringWindowToFront(fh, focusIsFloating);
+            EnsureFloatingWindowsTopMostPublic();
+        }
+        else if (activateShellIfEmpty)
+        {
+            nint shell = User32.GetShellWindow();
+            if (shell != 0)
+            {
+                User32.SetForegroundWindow(shell);
+            }
         }
 
         StateChanged?.Invoke();
@@ -753,8 +891,8 @@ public sealed partial class HuperEngineService : IDisposable
         _layoutDirty = false;
         var active = _workspace.ActiveWorkspace;
         bool instant = forceImmediate || Config.AnimationMode == AnimationMode.Instant;
-        bool isScrolling = Math.Abs(active.ScrollX - active.TargetScrollX) > 0.5 ||
-                           Math.Abs(active.ScrollY - active.TargetScrollY) > 0.5;
+        bool isScrolling = Math.Abs(active.ScrollX - active.TargetScrollX) > 0.25 ||
+                           Math.Abs(active.ScrollY - active.TargetScrollY) > 0.25;
 
         var viewport = _workspace.GetUsableViewport();
         var targets = ComputeLiveFramePlacementsLocked(active, viewport, useTargetScroll: false);
@@ -810,6 +948,14 @@ public sealed partial class HuperEngineService : IDisposable
             }
         }
 
+        foreach (nint zoomedHwnd in applyResult.ZoomedHwnds)
+        {
+            if (TryHandleZoomedMaximizeLocked(zoomedHwnd, alreadyRestored: true))
+            {
+                reLayoutNeeded = true;
+            }
+        }
+
         if (reLayoutNeeded)
         {
             _layoutDirty = true;
@@ -817,6 +963,7 @@ public sealed partial class HuperEngineService : IDisposable
         }
 
         ApplyFocusStylingLocked(_workspace.GetFocusedHwnd());
+        EnsureFloatingWindowsTopMostLocked();
     }
 
     private IReadOnlyList<WindowPlacementCommand> ComputeLiveFramePlacementsLocked(
@@ -906,6 +1053,15 @@ public sealed partial class HuperEngineService : IDisposable
 
     private void ApplyFocusStylingLocked(nint? focusedHwnd)
     {
+        uint colorRef = Config.EnableActiveWindowBorder
+            ? _theme.FocusBorderColorRef
+            : Win32Constants.DWMWA_COLOR_DEFAULT;
+
+        if (_lastStyledFocusHwnd == focusedHwnd && _lastAppliedBorderColorRef == colorRef)
+        {
+            return;
+        }
+
         if (_lastStyledFocusHwnd is nint prev && prev != 0 && prev != focusedHwnd)
         {
             DwmFluentStyler.ResetWindowBorderColor(prev);
@@ -913,12 +1069,115 @@ public sealed partial class HuperEngineService : IDisposable
 
         if (focusedHwnd is nint curr && curr != 0)
         {
-            uint colorRef = Config.EnableActiveWindowBorder
-                ? _theme.FocusBorderColorRef
-                : Win32Constants.DWMWA_COLOR_DEFAULT;
             DwmFluentStyler.SetWindowBorderColor(curr, colorRef);
         }
+
         _lastStyledFocusHwnd = focusedHwnd;
+        _lastAppliedBorderColorRef = colorRef;
+    }
+
+    private static void DisableWindowsEdgeSnap()
+    {
+        uint flags = Win32Constants.SPIF_UPDATEINIFILE | Win32Constants.SPIF_SENDCHANGE;
+        User32.SystemParametersInfoW(Win32Constants.SPI_SETWINARRANGING, 0, 0, flags);
+        User32.SystemParametersInfoW(Win32Constants.SPI_SETSNAPSIZING, 0, 0, flags);
+    }
+
+    private nint? ResolveActiveManagedHwndLocked()
+    {
+        nint fg = User32.GetForegroundWindow();
+        if (fg != 0)
+        {
+            nint root = User32.GetAncestor(fg, Win32Constants.GA_ROOT);
+            if (root == 0)
+            {
+                root = fg;
+            }
+            if (_workspace.ContainsWindow(root))
+            {
+                return root;
+            }
+        }
+        return _workspace.GetFocusedHwnd();
+    }
+
+    private bool TryHandleZoomedMaximizeLocked(nint hwnd, bool alreadyRestored = false)
+    {
+        long now = Environment.TickCount64;
+        if (_lastMaxToggleTickMs.TryGetValue(hwnd, out long lastTick) && now - lastTick < 300)
+        {
+            if (!alreadyRestored && User32.IsZoomed(hwnd))
+            {
+                User32.ShowWindow(hwnd, Win32Constants.SW_RESTORE);
+            }
+            return false;
+        }
+
+        _lastMaxToggleTickMs[hwnd] = now;
+        if (!alreadyRestored && User32.IsZoomed(hwnd))
+        {
+            User32.ShowWindow(hwnd, Win32Constants.SW_RESTORE);
+        }
+        _workspace.ToggleColumnMaximize(hwnd);
+        return true;
+    }
+
+    private List<nint> CollectVisibleFloatingHwndsLocked()
+    {
+        var list = new List<nint>();
+        var active = _workspace.ActiveWorkspace;
+        foreach (var win in active.Windows.Values)
+        {
+            if (win.Mode == WindowMode.Floating)
+            {
+                list.Add(win.Hwnd);
+            }
+        }
+
+        foreach (var ws in _workspace.AllWorkspaces)
+        {
+            if (ws.Id == active.Id)
+            {
+                continue;
+            }
+            foreach (var win in ws.Windows.Values)
+            {
+                if (win.IsPinned)
+                {
+                    list.Add(win.Hwnd);
+                }
+            }
+        }
+
+        if (_workspace.IsScratchpadOpen)
+        {
+            foreach (var sp in _workspace.ScratchpadWindows.Values)
+            {
+                list.Add(sp.Hwnd);
+            }
+        }
+        return list;
+    }
+
+    private void EnsureFloatingWindowsTopMostLocked()
+    {
+        foreach (nint hwnd in CollectVisibleFloatingHwndsLocked())
+        {
+            WindowPositioner.EnsureWindowTopMost(hwnd);
+        }
+    }
+
+    private void EnsureFloatingWindowsTopMostPublic()
+    {
+        List<nint> hwnds;
+        lock (_sync)
+        {
+            hwnds = CollectVisibleFloatingHwndsLocked();
+        }
+        foreach (nint hwnd in hwnds)
+        {
+            WindowPositioner.EnsureWindowTopMost(hwnd);
+        }
     }
 
     private void EnsureIconCached(nint hwnd)

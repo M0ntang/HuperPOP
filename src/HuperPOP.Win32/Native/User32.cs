@@ -86,6 +86,12 @@ public static class User32
     public static extern nint GetForegroundWindow();
 
     [DllImport("user32.dll")]
+    public static extern nint GetShellWindow();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool SystemParametersInfoW(uint uiAction, uint uiParam, nint pvParam, uint fWinIni);
+
+    [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(nint hwnd);
 
     [DllImport("user32.dll")]

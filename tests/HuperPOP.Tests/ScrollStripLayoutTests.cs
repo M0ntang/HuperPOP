@@ -136,6 +136,37 @@ public sealed class ScrollStripLayoutTests
         Assert.True(placements[2].VisibleRect.Right <= viewport.Right);
     }
 
+    [Fact]
+    public void ComputeAllColumnWidthsPx_TwoUnevenNonMaximizedColumns_AlwaysFillFullViewportZeroGap()
+    {
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
+        var ws = new WorkspaceState(1);
+        ws.Windows[1] = new ManagedWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        ws.Windows[2] = new ManagedWindow(2, "B", "App", WindowMode.Tiled, FrameInsets.Zero);
+        ws.Columns.Add(new StripColumn(0.35, [1]));
+        ws.Columns.Add(new StripColumn(0.35, [2]));
+
+        var placements = ScrollStripLayoutEngine.ComputePlacements(ws, viewport, MonitorBounds, config);
+
+        Assert.Equal(2, placements.Count);
+        Assert.Equal(viewport.X, placements[0].VisibleRect.X);
+        Assert.Equal(0, placements[1].VisibleRect.X - placements[0].VisibleRect.Right);
+        Assert.Equal(viewport.Right, placements[1].VisibleRect.Right);
+    }
+
+    [Fact]
+    public void ComputeSnapStops_ReturnsColumnBoundaryAlignedPositions()
+    {
+        var config = new HuperConfig();
+        var viewport = ViewportCalculator.ComputeUsableViewport(WorkArea, config);
+        var ws = CreateWorkspaceWithWindows(1, 2, 3, 4);
+
+        var stops = ScrollStripLayoutEngine.ComputeSnapStops(ws, viewport, config);
+
+        Assert.Equal(new[] { 0, 960, 1920 }, stops);
+    }
+
     private static WorkspaceState CreateWorkspaceWithWindows(params long[] hwnds)
     {
         var ws = new WorkspaceState(1);

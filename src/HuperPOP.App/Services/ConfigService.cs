@@ -73,19 +73,19 @@ public sealed class ConfigService : IDisposable
                           vp.ValueKind == JsonValueKind.Number
                     ? vp.GetInt32()
                     : 1;
-                if (ver < 3)
+                if (ver < 4)
                 {
                     cfg = cfg with
                     {
-                        ConfigVersion = 3,
+                        ConfigVersion = 4,
                         GapsIn = ver < 2 ? 0 : cfg.GapsIn,
                         GapsOut = ver < 2 ? 0 : cfg.GapsOut,
-                        WheelScrollStepPx = 360,
+                        WheelScrollStepPx = ver < 3 ? 360 : cfg.WheelScrollStepPx,
                         SpringDamping = 44.0,
-                        ScrollSpringStiffness = 220.0,
-                        ScrollSpringDamping = 29.6,
+                        ScrollSpringStiffness = 140.0,
+                        ScrollSpringDamping = 23.6,
                         EnableActiveWindowBorder = true,
-                        EnableFocusFollowsMouse = true
+                        EnableFocusFollowsMouse = ver < 3 ? true : cfg.EnableFocusFollowsMouse
                     };
                     File.WriteAllText(_configPath, JsonSerializer.Serialize(cfg, JsonOptions));
                 }

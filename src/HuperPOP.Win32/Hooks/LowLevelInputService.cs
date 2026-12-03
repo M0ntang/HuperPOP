@@ -12,12 +12,14 @@ public enum InputCommandKind
     WorkspaceHistoryBack,
     WorkspaceHistoryForward,
     ScrollStripPixels,
+    ScrollStripSnap,
     PanCanvas,
     FocusDirection,
     MoveWindowDirection,
     ConsumeOrExpelRight,
     CycleColumnWidth,
     SetColumnPreset,
+    ToggleMaximizeColumn,
     CenterColumn,
     ToggleFloating,
     ToggleFullscreen,
@@ -92,8 +94,19 @@ public sealed class LowLevelInputService : IDisposable
     private nint _kbdHook;
     private nint _mouseHook;
     private volatile bool _running;
+    private bool _lShiftDown;
+    private bool _rShiftDown;
+    private bool _lCtrlDown;
+    private bool _rCtrlDown;
+    private bool _lAltDown;
+    private bool _rAltDown;
+    private bool _floatSpaceHeld;
+    private bool _swallowNextSpaceUp;
+    private bool _ctrlShiftConsumedByCombo;
     private bool _altConsumedByCombo;
     private bool _swallowNextXButtonUp;
+    private int _wheelDeltaAccum;
+    private long _lastWheelTickMs;
     private DragMode? _activeDrag;
     private POINT _lastDragPoint;
     private long _lastHoverTickMs;
@@ -168,17 +181,20 @@ public sealed class LowLevelInputService : IDisposable
 
     private void Enqueue(InputCommand cmd) => _dispatchChannel.Writer.TryWrite(cmd);
 
-    private static bool IsAltPressed() =>
+    private bool IsAltPressed() =>
+        _lAltDown || _rAltDown ||
         (User32.GetAsyncKeyState(VkMenu) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
 
-    private static bool IsCtrlPressed() =>
+    private bool IsCtrlPressed() =>
+        _lCtrlDown || _rCtrlDown ||
         (User32.GetAsyncKeyState(VkControl) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLControl) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRControl) & 0x8000) != 0;
 
-    private static bool IsShiftPressed() =>
+    private bool IsShiftPressed() =>
+        _lShiftDown || _rShiftDown ||
         (User32.GetAsyncKeyState(VkShift) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLShift) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRShift) & 0x8000) != 0;
@@ -186,6 +202,23 @@ public sealed class LowLevelInputService : IDisposable
     private static bool IsWinPressed() =>
         (User32.GetAsyncKeyState(VkLWin) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRWin) & 0x8000) != 0;
+
+    private void UpdateModifierState(int vk, bool isKeyDown, bool isKeyUp)
+    {
+        bool pressed = isKeyDown && !isKeyUp;
+        switch (vk)
+        {
+            case VkLShift: _lShiftDown = pressed; break;
+            case VkRShift: _rShiftDown = pressed; break;
+            case VkShift: _lShiftDown = pressed; break;
+            case VkLControl: _lCtrlDown = pressed; break;
+            case VkRControl: _rCtrlDown = pressed; break;
+            case VkControl: _lCtrlDown = pressed; break;
+            case VkLMenu: _lAltDown = pressed; break;
+            case VkRMenu: _rAltDown = pressed; break;
+            case VkMenu: _lAltDown = pressed; break;
+        }
+    }
 
     private nint KeyboardHookCallback(int nCode, nuint wParam, nint lParam)
     {
@@ -205,6 +238,15 @@ public sealed class LowLevelInputService : IDisposable
         bool isKeyUp = msg == Win32Constants.WM_KEYUP || msg == Win32Constants.WM_SYSKEYUP;
         int vk = (int)kb.vkCode;
 
+        UpdateModifierState(vk, isKeyDown, isKeyUp);
+
+        if (isKeyUp && vk == VkSpace && _swallowNextSpaceUp)
+        {
+            _floatSpaceHeld = false;
+            _swallowNextSpaceUp = false;
+            return 1;
+        }
+
         if (isKeyUp && (vk == VkLMenu || vk == VkRMenu || vk == VkMenu))
         {
             if (_altConsumedByCombo)
@@ -213,6 +255,16 @@ public sealed class LowLevelInputService : IDisposable
                 User32.keybd_event(0xFF, 0, 0, 0);
                 User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, 0);
             }
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
+
+        if (isKeyUp && _ctrlShiftConsumedByCombo &&
+            (vk == VkLControl || vk == VkRControl || vk == VkControl ||
+             vk == VkLShift || vk == VkRShift || vk == VkShift))
+        {
+            _ctrlShiftConsumedByCombo = false;
+            User32.keybd_event(0xFF, 0, 0, 0);
+            User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, 0);
             return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
 
@@ -225,10 +277,17 @@ public sealed class LowLevelInputService : IDisposable
         bool ctrl = IsCtrlPressed();
         bool shift = IsShiftPressed();
 
-        // Ctrl + Shift + Space -> Toggle Floating (Always-on-top rounded window)
-        if (ctrl && shift && !alt && vk == VkSpace)
+        // Ctrl + Shift + Space (or Alt + Shift + Space) -> Immediate Toggle Floating (no popup menu!)
+        if (((ctrl && shift && !alt) || (alt && shift && !ctrl)) && vk == VkSpace)
         {
-            Enqueue(new InputCommand(InputCommandKind.ToggleFloating));
+            if (!_floatSpaceHeld)
+            {
+                _floatSpaceHeld = true;
+                _swallowNextSpaceUp = true;
+                if (ctrl && shift) _ctrlShiftConsumedByCombo = true;
+                if (alt) _altConsumedByCombo = true;
+                Enqueue(new InputCommand(InputCommandKind.ToggleFloating));
+            }
             return 1;
         }
 
@@ -287,29 +346,34 @@ public sealed class LowLevelInputService : IDisposable
             return 1;
         }
 
-        if (msg == Win32Constants.WM_MOUSEWHEEL && altOnly)
+        if ((msg == Win32Constants.WM_MOUSEWHEEL || msg == Win32Constants.WM_MOUSEHWHEEL) && altOnly)
         {
             short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
-            double notches = -wheelDelta / 120.0;
             _altConsumedByCombo = true;
 
-            if (IsShiftPressed())
+            if (msg == Win32Constants.WM_MOUSEWHEEL && IsShiftPressed())
             {
+                double notches = -wheelDelta / 120.0;
                 Enqueue(new InputCommand(InputCommandKind.PanCanvas, DoubleX: 0, DoubleY: notches * _getWheelStepPx()));
             }
             else
             {
-                Enqueue(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
-            }
-            return 1;
-        }
+                int signedDelta = msg == Win32Constants.WM_MOUSEWHEEL ? -wheelDelta : wheelDelta;
+                long now = Environment.TickCount64;
+                if (now - _lastWheelTickMs > 350 || (_wheelDeltaAccum != 0 && Math.Sign(_wheelDeltaAccum) != Math.Sign(signedDelta)))
+                {
+                    _wheelDeltaAccum = 0;
+                }
+                _lastWheelTickMs = now;
+                _wheelDeltaAccum += signedDelta;
 
-        if (msg == Win32Constants.WM_MOUSEHWHEEL && altOnly)
-        {
-            short wheelDelta = (short)((ms.mouseData >> 16) & 0xFFFF);
-            double notches = wheelDelta / 120.0;
-            _altConsumedByCombo = true;
-            Enqueue(new InputCommand(InputCommandKind.ScrollStripPixels, DoubleX: notches * _getWheelStepPx()));
+                int steps = _wheelDeltaAccum / 120;
+                if (steps != 0)
+                {
+                    _wheelDeltaAccum -= steps * 120;
+                    Enqueue(new InputCommand(InputCommandKind.ScrollStripSnap, IntArg: steps));
+                }
+            }
             return 1;
         }
 
@@ -349,7 +413,7 @@ public sealed class LowLevelInputService : IDisposable
                 return 1;
             }
         }
-        else if (msg == Win32Constants.WM_MOUSEMOVE)
+        else if (msg == Win32Constants.WM_MOUSEMOVE && !IsAltPressed())
         {
             long now = Environment.TickCount64;
             if (now - _lastHoverTickMs >= 35)
@@ -372,13 +436,13 @@ public sealed class LowLevelInputService : IDisposable
 
         return vk switch
         {
-            VkSpace => new InputCommand(InputCommandKind.ToggleLauncher),
+            VkSpace when !shift => new InputCommand(InputCommandKind.ToggleLauncher),
             VkReturn => new InputCommand(InputCommandKind.LaunchTerminal),
             'M' or VkOemComma => new InputCommand(InputCommandKind.ToggleMenu),
             'O' => new InputCommand(InputCommandKind.ToggleOverview),
             'S' => new InputCommand(shift ? InputCommandKind.MoveToScratchpad : InputCommandKind.ToggleScratchpad),
             'Q' when shift => new InputCommand(InputCommandKind.ExitWm), // Alt+Q intentionally removed
-            'F' => new InputCommand(InputCommandKind.ToggleFullscreen),
+            'F' => new InputCommand(shift ? InputCommandKind.ToggleFullscreen : InputCommandKind.ToggleMaximizeColumn),
             'V' => new InputCommand(InputCommandKind.ToggleFloating),
             'P' => new InputCommand(InputCommandKind.TogglePin),
             'R' => new InputCommand(InputCommandKind.CycleColumnWidth),

@@ -114,6 +114,10 @@ public sealed class WindowRescueGuard
 
             DwmFluentStyler.ResetWindowBorderColor(hwnd);
             DwmFluentStyler.ResetWindowCornerPreference(hwnd);
+            if (!User32.IsWindowVisible(hwnd))
+            {
+                User32.ShowWindow(hwnd, Win32Constants.SW_SHOWNOACTIVATE);
+            }
             User32.SetWindowPos(
                 hwnd,
                 -2, // HWND_NOTOPMOST

@@ -12,6 +12,8 @@ public sealed class SpringAnimator
     private const double MaxSubStep = 1.0 / 240.0;
     private const double PosEpsilon = 0.5;
     private const double VelEpsilon = 2.0;
+    private const double ScrollPosEpsilon = 0.25;
+    private const double ScrollVelEpsilon = 1.0;
 
     private sealed class ScrollAxisState
     {
@@ -143,8 +145,8 @@ public sealed class SpringAnimator
 
         foreach (var s in _scrolls.Values)
         {
-            bool xDone = StepScalar(ref s.CurrentX, ref s.VelX, s.TargetX, scrK, scrC, h, subSteps);
-            bool yDone = StepScalar(ref s.CurrentY, ref s.VelY, s.TargetY, scrK, scrC, h, subSteps);
+            bool xDone = StepScalar(ref s.CurrentX, ref s.VelX, s.TargetX, scrK, scrC, h, subSteps, ScrollPosEpsilon, ScrollVelEpsilon);
+            bool yDone = StepScalar(ref s.CurrentY, ref s.VelY, s.TargetY, scrK, scrC, h, subSteps, ScrollPosEpsilon, ScrollVelEpsilon);
             if (!xDone || !yDone)
             {
                 anyActive = true;
@@ -163,10 +165,10 @@ public sealed class SpringAnimator
             double width = w.Current.Width;
             double height = w.Current.Height;
 
-            bool d1 = StepScalar(ref x, ref w.Vx, w.Target.X, winK, winC, h, subSteps);
-            bool d2 = StepScalar(ref y, ref w.Vy, w.Target.Y, winK, winC, h, subSteps);
-            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, winK, winC, h, subSteps);
-            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, winK, winC, h, subSteps);
+            bool d1 = StepScalar(ref x, ref w.Vx, w.Target.X, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
+            bool d2 = StepScalar(ref y, ref w.Vy, w.Target.Y, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
+            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
+            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
 
             w.Current = new RectF(x, y, Math.Max(1.0, width), Math.Max(1.0, height));
             w.Active = !(d1 && d2 && d3 && d4);
@@ -211,7 +213,9 @@ public sealed class SpringAnimator
         double k,
         double c,
         double h,
-        int subSteps)
+        int subSteps,
+        double posEpsilon,
+        double velEpsilon)
     {
         for (int i = 0; i < subSteps; i++)
         {
@@ -220,7 +224,7 @@ public sealed class SpringAnimator
             current += velocity * h;
         }
 
-        if (Math.Abs(target - current) < PosEpsilon && Math.Abs(velocity) < VelEpsilon)
+        if (Math.Abs(target - current) < posEpsilon && Math.Abs(velocity) < velEpsilon)
         {
             current = target;
             velocity = 0.0;

@@ -37,6 +37,7 @@ public sealed class ManagedWindow
     public FrameInsets FrameInsets { get; set; }
     public bool IsPinned { get; set; }
     public bool IsManuallyFloated { get; set; }
+    public bool IsManuallyTiled { get; set; }
     public RectPx? FloatingRect { get; set; }
     public RectPx? CanvasWorldRect { get; set; }
     public RectPx? LastVisibleRect { get; set; }
@@ -59,6 +60,8 @@ public sealed class ManagedWindow
 public sealed class StripColumn
 {
     public double WidthFraction { get; set; }
+    public bool IsMaximized { get; set; }
+    public double PreMaximizeWidthFraction { get; set; } = 0.5;
     public List<nint> WindowHandles { get; }
 
     public StripColumn(double widthFraction, IEnumerable<nint>? handles = null)

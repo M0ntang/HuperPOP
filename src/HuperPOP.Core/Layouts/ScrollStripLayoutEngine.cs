@@ -46,6 +46,17 @@ public static class ScrollStripLayoutEngine
             return [viewport.Width];
         }
 
+        if (columns.Count == 2 && !columns[0].Column.IsMaximized && !columns[1].Column.IsMaximized)
+        {
+            double f0 = Math.Max(0.2, columns[0].Column.WidthFraction);
+            double f1 = Math.Max(0.2, columns[1].Column.WidthFraction);
+            double ratio0 = f0 / (f0 + f1);
+            int available = Math.Max(440, viewport.Width - config.GapsIn);
+            int w0 = Math.Clamp((int)Math.Round(available * ratio0, MidpointRounding.AwayFromZero), 220, available - 220);
+            int w1 = available - w0;
+            return [w0, w1];
+        }
+
         var widths = new int[columns.Count];
         for (int i = 0; i < columns.Count; i++)
         {
@@ -119,6 +130,42 @@ public static class ScrollStripLayoutEngine
     {
         double max = ComputeMaxScrollX(ws, viewport, config);
         return Math.Clamp(scrollX, 0.0, max);
+    }
+
+    public static IReadOnlyList<int> ComputeSnapStops(WorkspaceState ws, RectPx viewport, HuperConfig config)
+    {
+        var activeCols = GetActiveColumns(ws);
+        if (activeCols.Count == 0)
+        {
+            return [0];
+        }
+
+        var widths = ComputeAllColumnWidthsPx(activeCols, viewport, config);
+        int maxScroll = Math.Max(0, ComputeTotalStripWidth(widths, config.GapsIn) - viewport.Width);
+        var rawStops = new List<int>((activeCols.Count * 2) + 2) { 0, maxScroll };
+
+        int stripX = 0;
+        for (int i = 0; i < activeCols.Count; i++)
+        {
+            int colLeft = stripX;
+            rawStops.Add(Math.Clamp(colLeft, 0, maxScroll));
+            if (widths[i] > viewport.Width)
+            {
+                rawStops.Add(Math.Clamp(colLeft + widths[i] - viewport.Width, 0, maxScroll));
+            }
+            stripX += widths[i] + config.GapsIn;
+        }
+
+        rawStops.Sort();
+        var dedup = new List<int>(rawStops.Count);
+        foreach (int s in rawStops)
+        {
+            if (dedup.Count == 0 || s - dedup[^1] > 2)
+            {
+                dedup.Add(s);
+            }
+        }
+        return dedup;
     }
 
     public static double ComputeScrollXToRevealColumn(

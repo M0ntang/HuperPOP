@@ -54,6 +54,7 @@ public partial class WorkspaceOverviewWindow : Window
             g.LayoutKind switch
             {
                 WorkspaceLayoutKind.InfiniteCanvas2D => "2D Холст",
+                WorkspaceLayoutKind.Grid2x2 => "Сетка 2×2",
                 WorkspaceLayoutKind.Dwindle => "Dwindle",
                 WorkspaceLayoutKind.Monocle => "Monocle",
                 _ => "Лента"

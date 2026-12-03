@@ -164,12 +164,22 @@ public static class Win32Constants
     public const uint SWP_NOACTIVATE = 0x0010;
     public const uint SWP_FRAMECHANGED = 0x0020;
     public const uint SWP_SHOWWINDOW = 0x0040;
+    public const uint SWP_HIDEWINDOW = 0x0080;
     public const uint SWP_NOCOPYBITS = 0x0100;
     public const uint SWP_NOOWNERZORDER = 0x0200;
     public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
-    public const int SW_RESTORE = 9;
+    public const int SW_HIDE = 0;
+    public const int SW_SHOWNOACTIVATE = 4;
     public const int SW_SHOW = 5;
+    public const int SW_RESTORE = 9;
+
+    public const uint SPI_GETWINARRANGING = 0x0082;
+    public const uint SPI_SETWINARRANGING = 0x0083;
+    public const uint SPI_GETSNAPSIZING = 0x008E;
+    public const uint SPI_SETSNAPSIZING = 0x008F;
+    public const uint SPIF_UPDATEINIFILE = 0x01;
+    public const uint SPIF_SENDCHANGE = 0x02;
 
     public const uint GA_ROOT = 2;
     public const uint GW_OWNER = 4;

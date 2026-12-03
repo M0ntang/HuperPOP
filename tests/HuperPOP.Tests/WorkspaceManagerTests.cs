@@ -1,4 +1,5 @@
 using HuperPOP.Core.Config;
+using HuperPOP.Core.Layouts;
 using HuperPOP.Core.Models;
 using HuperPOP.Core.Primitives;
 using HuperPOP.Core.Workspace;
@@ -199,5 +200,111 @@ public sealed class WorkspaceManagerTests
 
         mgr.ConsumeOrExpelRight();
         Assert.Equal(2, mgr.GetWorkspace(1).Columns.Count);
+    }
+
+    [Fact]
+    public void AdoptWindow_OpensOnRightAndScrollsToReveal_EvenWhenLeftWindowFocused()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.SetFocus(1); // Focus leftmost window
+
+        mgr.AdoptWindow(3, "W3", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        var ws = mgr.GetWorkspace(1);
+        Assert.Equal([1, 2, 3], ws.Columns.Select(c => c.WindowHandles[0]).ToArray());
+        Assert.Equal(3, ws.FocusedHwnd);
+        Assert.True(ws.TargetScrollX > 0);
+        ws.ScrollX = ws.TargetScrollX;
+        var visible = ScrollStripLayoutEngine.ComputePlacements(ws, mgr.GetUsableViewport(), MonitorBounds, mgr.Config);
+        Assert.Equal(WorkArea.Right, visible.Single(p => p.Hwnd == 3).VisibleRect.Right);
+    }
+
+    [Fact]
+    public void ResizedWindow_ThenNewWindowOrClosing_NeverLeavesEmptySpace()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.ResizePairedColumnWidth(1, 0.70, draggedLeftEdge: false);
+
+        // Open W3 -> W3 gets 1.0 - 0.30 = 0.70 and fits alongside W2 without overflow
+        mgr.AdoptWindow(3, "W3", "App", WindowMode.Tiled, FrameInsets.Zero);
+        var ws = mgr.GetWorkspace(1);
+        ws.ScrollX = ws.TargetScrollX;
+        var placements3 = mgr.ComputeTargetPlacements().Where(p => p.Kind == PlacementKind.Visible).ToList();
+        Assert.Equal(WorkArea.Width, placements3.Sum(p => p.VisibleRect.Width));
+
+        // Remove W3 and W2 while W1 had resized smaller -> reopening W4 stretches full 50/50
+        mgr.ResizePairedColumnWidth(1, 0.35, draggedLeftEdge: false);
+        mgr.RemoveWindow(3);
+        mgr.RemoveWindow(2);
+        mgr.AdoptWindow(4, "W4", "App", WindowMode.Tiled, FrameInsets.Zero);
+        var p14 = mgr.ComputeTargetPlacements().Where(p => p.Kind == PlacementKind.Visible).ToList();
+        Assert.Equal(WorkArea.X, p14[0].VisibleRect.X);
+        Assert.Equal(WorkArea.Right, p14[1].VisibleRect.Right);
+        Assert.Equal(0, p14[1].VisibleRect.X - p14[0].VisibleRect.Right);
+    }
+
+    [Fact]
+    public void ScrollStripStepSnap_SnapsToSeamsAndFitsIncomingPair()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "W3", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(4, "W4", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.ResizePairedColumnWidth(2, 0.70, draggedLeftEdge: false);
+
+        mgr.SetStripScrollAbsolute(0);
+        mgr.ScrollStripStepSnap(1); // Snap to [W2(0.70) | W3(adjusted to 0.30)]
+
+        var ws = mgr.GetWorkspace(1);
+        ws.ScrollX = ws.TargetScrollX;
+        var visible = ScrollStripLayoutEngine.ComputePlacements(ws, mgr.GetUsableViewport(), MonitorBounds, mgr.Config)
+            .Where(p => p.Kind == PlacementKind.Visible)
+            .OrderBy(p => p.VisibleRect.X)
+            .ToList();
+
+        Assert.Equal(2, visible.Count);
+        Assert.Equal(WorkArea.X, visible[0].VisibleRect.X);
+        Assert.Equal(0, visible[1].VisibleRect.X - visible[0].VisibleRect.Right);
+        Assert.Equal(WorkArea.Right, visible[1].VisibleRect.Right);
+    }
+
+    [Fact]
+    public void ToggleColumnMaximize_ExpandsToFullViewport_StillScrollable_AndRestores()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.SetFocus(2);
+
+        mgr.ToggleColumnMaximize(2);
+        var ws = mgr.GetWorkspace(1);
+        ws.ScrollX = ws.TargetScrollX;
+        var maxPlacements = ScrollStripLayoutEngine.ComputePlacements(ws, mgr.GetUsableViewport(), MonitorBounds, mgr.Config);
+        Assert.Equal(WorkArea, maxPlacements.Single(p => p.Hwnd == 2).VisibleRect);
+
+        // User can still scroll left to window 1 even while window 2 is strip-maximized!
+        mgr.ScrollStripStepSnap(-1);
+        Assert.True(ws.TargetScrollX < 960);
+
+        mgr.ToggleColumnMaximize(2);
+        Assert.False(ws.Columns[1].IsMaximized);
+    }
+
+    [Fact]
+    public void SwapWindows_ExchangesWindowSlotsCleanly()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "W1", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "W2", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        Assert.True(mgr.SwapWindows(1, 2));
+        var ws = mgr.GetWorkspace(1);
+        Assert.Equal(2, ws.Columns[0].WindowHandles[0]);
+        Assert.Equal(1, ws.Columns[1].WindowHandles[0]);
     }
 }

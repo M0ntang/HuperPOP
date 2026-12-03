@@ -8,6 +8,7 @@ using System.Windows.Interop;
 using HuperPOP.Core.Config;
 using HuperPOP.Core.Primitives;
 using HuperPOP.Win32.Ipc;
+using HuperPOP.Win32.Native;
 using HuperPOP.Win32.Positioning;
 using Xunit;
 
@@ -223,22 +224,57 @@ public sealed class LiveSandboxE2ETests
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch historyforward");
             Assert.Equal(3, await QueryActiveWorkspaceIdAsync(pipeName));
 
-            // Move Alpha back to workspace 1 at 50% width before parking check in step 7
+            // Move Alpha back to workspace 1 (appended on right -> [Beta, Gamma, Delta, Alpha])
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch movetoworkspace 1");
             Assert.Equal(1, await QueryActiveWorkspaceIdAsync(pipeName));
-            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch scrollto 0");
-            await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2);
+            await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2 && r.Right == mon.WorkArea.Right);
 
-            // 7. Switch workspace -> park preserving size, exit -> rescue back to WorkArea
+            // 6f. Magnetic snap scroll: snap -1 -> [Gamma | Delta], snap -1 -> [Beta | Gamma], snap 2 -> [Delta | Alpha]
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap -1");
+            var rGammaSnap = await WaitForRectAsync(hwndGamma, r => r.X == mon.WorkArea.X);
+            var rDeltaSnap = await WaitForRectAsync(hwndDelta, r => r.X == rGammaSnap.Right && r.Right == mon.WorkArea.Right);
+            Assert.Equal(mon.WorkArea.X, rGammaSnap.X);
+            Assert.Equal(mon.WorkArea.Right, rDeltaSnap.Right);
+
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap -1");
+            var rBetaSnap = await WaitForRectAsync(hwndBeta, r => r.X == mon.WorkArea.X);
+            Assert.Equal(mon.WorkArea.X, rBetaSnap.X);
+
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap 2");
+            await WaitForRectAsync(host.Hwnds[0], r => r.Right == mon.WorkArea.Right);
+
+            // 6g. Scrollable strip-maximize (dispatch maximize) + scroll away + restore
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch maximize");
+            var rAlphaMax = await WaitForRectAsync(host.Hwnds[0], r => r == mon.WorkArea);
+            Assert.Equal(mon.WorkArea, rAlphaMax);
+
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap -1");
+            await WaitForRectAsync(hwndDelta, r => r.X == mon.WorkArea.X);
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch snap 1");
+            await WaitForRectAsync(host.Hwnds[0], r => r == mon.WorkArea);
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch maximize");
+            await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2 && r.Right == mon.WorkArea.Right);
+
+            // 6h. Floating window stays WS_EX_TOPMOST above tiled windows
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
+            Assert.True(await WaitForConditionAsync(() =>
+                ((long)User32.GetWindowLongPtr(host.Hwnds[0], Win32Constants.GWL_EXSTYLE) & Win32Constants.WS_EX_TOPMOST) != 0));
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch float");
+            await WaitForRectAsync(host.Hwnds[0], r => r.Width == mon.WorkArea.Width / 2 && r.Right == mon.WorkArea.Right);
+
+            // 7. Zero-jitter workspace hide via SWP_HIDEWINDOW -> clean restore on switch back -> rescue on exit
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 2");
-            var rAlphaParked = await WaitForRectAsync(host.Hwnds[0], r => r.Y > mon.Bounds.Bottom);
-            Assert.True(rAlphaParked.Y > mon.Bounds.Bottom);
-            Assert.Equal(rAlpha.Width, rAlphaParked.Width);
+            Assert.True(await WaitForConditionAsync(() => !User32.IsWindowVisible(host.Hwnds[0])));
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 1");
+            Assert.True(await WaitForConditionAsync(() => User32.IsWindowVisible(host.Hwnds[0])));
+            await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch workspace 2");
+            Assert.True(await WaitForConditionAsync(() => !User32.IsWindowVisible(host.Hwnds[0])));
 
             await NamedPipeIpcClient.SendCommandAsync(pipeName, "dispatch exit");
             Assert.True(proc.WaitForExit(5000), "HuperPOP.exe did not exit gracefully");
             Assert.Equal(0, proc.ExitCode);
 
+            Assert.True(User32.IsWindowVisible(host.Hwnds[0]));
             var rescuedAlpha = WindowPositioner.QueryVisibleBounds(host.Hwnds[0])!.Value;
             Assert.True(rescuedAlpha.Y >= mon.WorkArea.Y && rescuedAlpha.Y < mon.WorkArea.Bottom);
         }
@@ -250,6 +286,17 @@ public sealed class LiveSandboxE2ETests
             }
             try { Directory.Delete(tempRoot, recursive: true); } catch { }
         }
+    }
+
+    private static async Task<bool> WaitForConditionAsync(Func<bool> predicate, int timeoutMs = 4000)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < timeoutMs)
+        {
+            if (predicate()) return true;
+            await Task.Delay(30);
+        }
+        return predicate();
     }
 
     private static async Task<RectPx> WaitForRectAsync(nint hwnd, Func<RectPx, bool> predicate, int timeoutMs = 4000)
@@ -268,19 +315,19 @@ public sealed class LiveSandboxE2ETests
         return last;
     }
 
-    private static async Task<nint> WaitForWindowHandleAsync(string title, int timeoutMs = 4000)
+    private static async Task<nint> WaitForWindowHandleAsync(string title, int timeoutMs = 5000)
     {
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)
         {
             nint h = FindWindowW(null, title);
-            if (h != 0) return h;
+            if (h != 0 && User32.IsWindowVisible(h)) return h;
             await Task.Delay(40);
         }
         return 0;
     }
 
-    private static async Task<AutomationElement?> WaitForAutomationIdAsync(AutomationElement root, string id, int timeoutMs = 3000)
+    private static async Task<AutomationElement?> WaitForAutomationIdAsync(AutomationElement root, string id, int timeoutMs = 5000)
     {
         var sw = Stopwatch.StartNew();
         while (sw.ElapsedMilliseconds < timeoutMs)

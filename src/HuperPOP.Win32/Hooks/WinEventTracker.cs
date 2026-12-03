@@ -5,7 +5,8 @@ namespace HuperPOP.Win32.Hooks;
 public enum WindowLifecycleEventKind
 {
     ShownOrCreated,
-    DestroyedOrHidden,
+    Destroyed,
+    Hidden,
     ForegroundChanged,
     Minimized,
     Restored,
@@ -75,7 +76,8 @@ public sealed class WinEventTracker : IDisposable
         WindowLifecycleEventKind? kind = eventType switch
         {
             Win32Constants.EVENT_OBJECT_SHOW or Win32Constants.EVENT_OBJECT_UNCLOAKED => WindowLifecycleEventKind.ShownOrCreated,
-            Win32Constants.EVENT_OBJECT_DESTROY or Win32Constants.EVENT_OBJECT_HIDE or Win32Constants.EVENT_OBJECT_CLOAKED => WindowLifecycleEventKind.DestroyedOrHidden,
+            Win32Constants.EVENT_OBJECT_DESTROY => WindowLifecycleEventKind.Destroyed,
+            Win32Constants.EVENT_OBJECT_HIDE or Win32Constants.EVENT_OBJECT_CLOAKED => WindowLifecycleEventKind.Hidden,
             Win32Constants.EVENT_SYSTEM_FOREGROUND => WindowLifecycleEventKind.ForegroundChanged,
             Win32Constants.EVENT_SYSTEM_MINIMIZESTART => WindowLifecycleEventKind.Minimized,
             Win32Constants.EVENT_SYSTEM_MINIMIZEEND => WindowLifecycleEventKind.Restored,

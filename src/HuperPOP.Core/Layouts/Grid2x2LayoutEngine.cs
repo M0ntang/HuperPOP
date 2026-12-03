@@ -21,6 +21,38 @@ public static class Grid2x2LayoutEngine
         return Math.Max(0, total - viewport.Width);
     }
 
+    public static IReadOnlyList<int> ComputeSnapStops(WorkspaceState ws, RectPx viewport, HuperConfig config)
+    {
+        var tiled = GetOrderedTiledWindows(ws);
+        int colCount = ComputeColumnCount(tiled.Count);
+        int maxScroll = (int)Math.Round(ComputeMaxScrollX(ws, viewport, config));
+        if (colCount <= 2 || maxScroll <= 0)
+        {
+            return [0];
+        }
+
+        int colW1 = ScrollStripLayoutEngine.ComputeColumnWidthPx(0.5, viewport.Width, config.GapsIn);
+        int colW2 = Math.Max(220, viewport.Width - config.GapsIn - colW1);
+        var stops = new List<int> { 0, maxScroll };
+        int stripX = 0;
+        for (int c = 0; c < colCount; c++)
+        {
+            int colW = (c % 2 == 0) ? colW1 : colW2;
+            stops.Add(Math.Clamp(stripX, 0, maxScroll));
+            stripX += colW + config.GapsIn;
+        }
+        stops.Sort();
+        var dedup = new List<int>(stops.Count);
+        foreach (int s in stops)
+        {
+            if (dedup.Count == 0 || s - dedup[^1] > 2)
+            {
+                dedup.Add(s);
+            }
+        }
+        return dedup;
+    }
+
     public static IReadOnlyList<WindowPlacementCommand> ComputePlacements(
         WorkspaceState ws,
         RectPx viewport,

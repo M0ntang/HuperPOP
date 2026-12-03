@@ -43,3 +43,21 @@
 - Результат: **49 пройдено, 0 не пройдено, 0 пропущено**.
 - Покрытие `HuperPOP.Core`: **84.77% Line** / **72.60% Branch**.
 - Однофайловый релиз: `dist\HuperPOP.exe` (**771 630 байт**).
+
+---
+
+## 5. Обновление HuperPOP v4
+
+### Что добавлено и проверено в v4
+- **Открытие новых окон справа + автоперемотка + отсутствие пустого места**: `AdoptWindow` / `MoveFocusedToWorkspace` добавляют новое окно в правый конец ленты с комплементарной шириной к предыдущей колонке и прокручивают ленту к нему; `ComputeAllColumnWidthsPx` и `NormalizeSingleRemainingColumn` гарантируют `100%` заполнение ширины экрана без пустого места и выхода за край.
+- **Плавный магнитный скролл (`Alt + Колесико`)**: настроена плавная пружина `ScrollSpringStiffness = 140.0`, `ScrollSpringDamping = 23.6` (`ConfigVersion = 4`, `ScrollPosEpsilon = 0.25`), добавлена дискретизация шагов в `LowLevelInputService` и `ScrollStripStepSnap` / `ComputeSnapStops` с автоподгоном ширины входящей пары (`FitVisiblePairAtSnap`).
+- **Свой разворот на весь экран с прокруткой**: кнопка разворота Windows (`IsZoomed` -> `SW_RESTORE` + `ToggleColumnMaximize`) и `Alt + F` разворачивают колонку на `100%` рабочей области монитора с возможностью продолжать пролистывать ленту влево/вправо (`Alt + Shift + F` — настоящий fullscreen).
+- **Мгновенный float без меню (`Ctrl + Shift + Пробел` / `Alt + Shift + Пробел`) и Z-порядок**: полностью подавлено открытие меню/переключений при `Ctrl+Shift+Пробел`, добавлена живая проверка `WS_EX_TOPMOST` + `EnsureFloatingWindowsTopMost` и флаг `IsManuallyTiled`.
+- **Обмен окон местами перетаскиванием**: в `LocationChanged` при перетаскивании заголовка одного тайлового окна над другим вызывается `SwapWindows`.
+- **Устранение дёрганья браузеров и отключение Windows Edge-Snap**: парковка неактивных/удалённых за край окон заменена на атомарный `SWP_HIDEWINDOW` / `SWP_SHOWWINDOW` с защитой от асинхронной гонки `EVENT_OBJECT_HIDE` (`WasRecentlyHiddenByWm`), кешированием `DWMWA_BORDER_COLOR`, пропуском `HoverPoint` во время анимации, а при старте выключаются `SPI_SETWINARRANGING` и `SPI_SETSNAPSIZING`.
+
+### Итоги проверки v4
+- Команда: `. .\scripts\dotnet-env.ps1; dotnet test HuperPOP.sln -c Release --no-build --logger "console;verbosity=normal" --collect:"XPlat Code Coverage"`
+- Результат: **56 пройдено, 0 не пройдено, 0 пропущено** (включая живой E2E `LiveSandboxE2ETests`).
+- Покрытие `HuperPOP.Core`: **82.09% Line** / **70.50% Branch**.
+- Однофайловый релиз: `dist\HuperPOP.exe` (**804 398 байт**).

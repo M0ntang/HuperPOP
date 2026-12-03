@@ -170,6 +170,31 @@ public sealed partial class HuperEngineService
                 OnInputCommand(new InputCommand(InputCommandKind.CenterColumn));
                 lock (_sync) { ScheduleLayoutSyncLocked(immediate: true); }
                 break;
+            case "snap" when int.TryParse(arg1, NumberStyles.Integer, CultureInfo.InvariantCulture, out int steps):
+                OnInputCommand(new InputCommand(InputCommandKind.ScrollStripSnap, IntArg: steps));
+                lock (_sync) { ScheduleLayoutSyncLocked(immediate: true); }
+                break;
+            case "maximize":
+                OnInputCommand(new InputCommand(InputCommandKind.ToggleMaximizeColumn));
+                lock (_sync) { ScheduleLayoutSyncLocked(immediate: true); }
+                break;
+            case "swap":
+                if (long.TryParse(arg1, NumberStyles.Integer, CultureInfo.InvariantCulture, out long hA) &&
+                    long.TryParse(arg2, NumberStyles.Integer, CultureInfo.InvariantCulture, out long hB))
+                {
+                    lock (_sync)
+                    {
+                        _workspace.SwapWindows((nint)hA, (nint)hB);
+                        ScheduleLayoutSyncLocked(immediate: true);
+                    }
+                    StateChanged?.Invoke();
+                }
+                else
+                {
+                    OnInputCommand(new InputCommand(InputCommandKind.MoveWindowDirection, Direction: Direction.Right));
+                    lock (_sync) { ScheduleLayoutSyncLocked(immediate: true); }
+                }
+                break;
             case "float":
                 OnInputCommand(new InputCommand(InputCommandKind.ToggleFloating));
                 break;
