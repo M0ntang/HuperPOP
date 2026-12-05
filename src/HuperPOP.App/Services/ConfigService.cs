@@ -73,18 +73,19 @@ public sealed class ConfigService : IDisposable
                           vp.ValueKind == JsonValueKind.Number
                     ? vp.GetInt32()
                     : 1;
-                if (ver < 7)
+                if (ver < 8)
                 {
                     cfg = cfg with
                     {
-                        ConfigVersion = 7,
+                        ConfigVersion = 8,
                         GapsIn = ver < 2 ? 0 : cfg.GapsIn,
                         GapsOut = ver < 2 ? 0 : cfg.GapsOut,
                         WheelScrollStepPx = ver < 5 ? 180 : cfg.WheelScrollStepPx,
                         ScrollMagnetThresholdPx = ver < 6 ? 140 : cfg.ScrollMagnetThresholdPx,
-                        ScrollMagnetStiffness = 420.0,
-                        ScrollMagnetDelayMs = 75,
-                        SpringDamping = ver < 5 ? 44.0 : cfg.SpringDamping,
+                        ScrollMagnetStiffness = ver < 7 ? 420.0 : cfg.ScrollMagnetStiffness,
+                        ScrollMagnetDelayMs = ver < 7 ? 75 : cfg.ScrollMagnetDelayMs,
+                        SpringStiffness = 780.0,
+                        SpringDamping = 56.0,
                         ScrollSpringStiffness = ver < 5 ? 130.0 : cfg.ScrollSpringStiffness,
                         ScrollSpringDamping = ver < 5 ? 22.8 : cfg.ScrollSpringDamping,
                         AnimationMode = ver < 5 ? AnimationMode.Spring : cfg.AnimationMode,

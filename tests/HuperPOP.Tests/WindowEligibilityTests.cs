@@ -58,4 +58,38 @@ public sealed class WindowEligibilityTests
         Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(regular, config));
         Assert.Equal(EligibilityDecision.Tile, WindowEligibilityEvaluator.Evaluate(sandboxed, config));
     }
+
+    [Fact]
+    public void EvaluatesTransientPopupsLayeredFlyoutsAndZoomPopupsAsIgnore_WhileKeepingCaptionedOwnedDialogsFloat()
+    {
+        var config = new HuperConfig();
+        var baseWin = new WindowCandidateInfo(
+            Hwnd: 10,
+            Title: "Zoom Meeting Info",
+            ClassName: "ZPContentViewWndClass",
+            ProcessName: "Zoom",
+            IsVisible: true,
+            IsCloaked: false,
+            IsMinimized: false,
+            IsToolWindow: false,
+            IsTopMost: true,
+            HasCaption: false,
+            HasThickFrame: false,
+            HasMaximizeBox: false,
+            HasVisibleOwner: true,
+            IsPopup: true,
+            IsChildWindow: false,
+            Width: 420,
+            Height: 360,
+            IsLayered: true);
+
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(baseWin, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(baseWin with { ClassName = "CustomFlyout", IsPopup = true, IsLayered = true }, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(baseWin with { ClassName = "NormalWin", IsNoActivate = true, HasCaption = true, HasThickFrame = true }, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(baseWin with { ClassName = "NormalWin", IsTransparent = true, HasCaption = true, HasThickFrame = true }, config));
+        Assert.Equal(EligibilityDecision.Ignore, WindowEligibilityEvaluator.Evaluate(baseWin with { ClassName = "NormalWin", IsPopup = false, IsLayered = false, HasVisibleOwner = true, HasCaption = false, HasThickFrame = false }, config));
+
+        // Captioned or thick-frame owned dialogs must still float
+        Assert.Equal(EligibilityDecision.Float, WindowEligibilityEvaluator.Evaluate(baseWin with { ClassName = "#32770", IsPopup = true, IsLayered = false, HasCaption = true, HasVisibleOwner = true }, config));
+    }
 }

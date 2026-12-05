@@ -12,6 +12,8 @@ public sealed class SpringAnimator
     private const double MaxSubStep = 1.0 / 240.0;
     private const double PosEpsilon = 0.5;
     private const double VelEpsilon = 2.0;
+    private const double SizePosEpsilon = 4.0;
+    private const double SizeVelEpsilon = 35.0;
     private const double ScrollPosEpsilon = 0.25;
     private const double ScrollVelEpsilon = 1.0;
 
@@ -75,7 +77,7 @@ public sealed class SpringAnimator
     public (double X, double Y) GetScroll(int workspaceId) =>
         _scrolls.TryGetValue(workspaceId, out var s) ? (s.CurrentX, s.CurrentY) : (0.0, 0.0);
 
-    public void SetWindowTarget(nint hwnd, RectPx target, bool immediate)
+    public void SetWindowTarget(nint hwnd, RectPx target, bool immediate, bool snapSizeOnly = false)
     {
         if (!_windows.TryGetValue(hwnd, out var state))
         {
@@ -95,14 +97,45 @@ public sealed class SpringAnimator
             state.Current = target.ToRectF();
             state.Vx = state.Vy = state.Vw = state.Vh = 0;
             state.Active = false;
+            return;
         }
-        else if (Math.Abs(state.Current.X - target.X) >= PosEpsilon ||
-                 Math.Abs(state.Current.Y - target.Y) >= PosEpsilon ||
-                 Math.Abs(state.Current.Width - target.Width) >= PosEpsilon ||
-                 Math.Abs(state.Current.Height - target.Height) >= PosEpsilon)
+
+        if (snapSizeOnly)
+        {
+            state.Current = state.Current with { Width = target.Width, Height = target.Height };
+            state.Vw = state.Vh = 0;
+            if (Math.Abs(state.Current.X - target.X) >= PosEpsilon ||
+                Math.Abs(state.Current.Y - target.Y) >= PosEpsilon)
+            {
+                state.Active = true;
+                IsAnimating = true;
+            }
+            return;
+        }
+
+        if (Math.Abs(state.Current.X - target.X) >= PosEpsilon ||
+            Math.Abs(state.Current.Y - target.Y) >= PosEpsilon ||
+            Math.Abs(state.Current.Width - target.Width) >= PosEpsilon ||
+            Math.Abs(state.Current.Height - target.Height) >= PosEpsilon)
         {
             state.Active = true;
             IsAnimating = true;
+        }
+    }
+
+    public void SnapWindowSizeToTarget(nint hwnd)
+    {
+        if (!_windows.TryGetValue(hwnd, out var state))
+        {
+            return;
+        }
+
+        state.Current = state.Current with { Width = state.Target.Width, Height = state.Target.Height };
+        state.Vw = state.Vh = 0;
+        if (Math.Abs(state.Current.X - state.Target.X) < PosEpsilon &&
+            Math.Abs(state.Current.Y - state.Target.Y) < PosEpsilon)
+        {
+            state.Active = false;
         }
     }
 
@@ -182,8 +215,8 @@ public sealed class SpringAnimator
 
             bool d1 = StepScalar(ref x, ref w.Vx, w.Target.X, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
             bool d2 = StepScalar(ref y, ref w.Vy, w.Target.Y, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
-            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
-            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, winK, winC, h, subSteps, PosEpsilon, VelEpsilon);
+            bool d3 = StepScalar(ref width, ref w.Vw, w.Target.Width, winK, winC, h, subSteps, SizePosEpsilon, SizeVelEpsilon);
+            bool d4 = StepScalar(ref height, ref w.Vh, w.Target.Height, winK, winC, h, subSteps, SizePosEpsilon, SizeVelEpsilon);
 
             w.Current = new RectF(x, y, Math.Max(1.0, width), Math.Max(1.0, height));
             w.Active = !(d1 && d2 && d3 && d4);

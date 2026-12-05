@@ -28,7 +28,11 @@ public sealed record WindowCandidateInfo(
     bool IsPopup,
     bool IsChildWindow,
     int Width,
-    int Height);
+    int Height,
+    bool IsLayered = false,
+    bool IsNoActivate = false,
+    bool IsTransparent = false,
+    bool HasAppWindow = false);
 
 public static class WindowEligibilityEvaluator
 {
@@ -47,7 +51,12 @@ public static class WindowEligibilityEvaluator
         "ForegroundStaging",
         "Chrome_RenderWidgetHostHWND",
         "Intermediate D3D Window",
-        "CEF-OSC-WIDGET"
+        "CEF-OSC-WIDGET",
+        "ZPFloatVideoWndClass",
+        "ZPFTEWndClass",
+        "ZPContentViewWndClass",
+        "zWaitHostWndClass",
+        "Zoom_ToolTip"
     };
 
     private static readonly HashSet<string> IgnoredTitles = new(StringComparer.OrdinalIgnoreCase)
@@ -103,6 +112,14 @@ public static class WindowEligibilityEvaluator
         }
 
         if (string.IsNullOrWhiteSpace(info.Title) || IgnoredTitles.Contains(info.Title.Trim()))
+        {
+            return EligibilityDecision.Ignore;
+        }
+
+        if (info.IsNoActivate ||
+            info.IsTransparent ||
+            ((info.IsPopup || info.IsLayered) && !info.HasCaption && !info.HasThickFrame && !info.HasAppWindow) ||
+            (info.HasVisibleOwner && !info.HasCaption && !info.HasThickFrame))
         {
             return EligibilityDecision.Ignore;
         }

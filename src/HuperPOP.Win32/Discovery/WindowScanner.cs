@@ -75,6 +75,10 @@ public static class WindowScanner
 
         bool isToolWindow = (exStyle & Win32Constants.WS_EX_TOOLWINDOW) != 0 && (exStyle & Win32Constants.WS_EX_APPWINDOW) == 0;
         bool isTopMost = (exStyle & Win32Constants.WS_EX_TOPMOST) != 0;
+        bool isLayered = (exStyle & Win32Constants.WS_EX_LAYERED) != 0;
+        bool isNoActivate = (exStyle & Win32Constants.WS_EX_NOACTIVATE) != 0;
+        bool isTransparent = (exStyle & Win32Constants.WS_EX_TRANSPARENT) != 0;
+        bool hasAppWindow = (exStyle & Win32Constants.WS_EX_APPWINDOW) != 0;
         bool hasCaption = (style & Win32Constants.WS_CAPTION) == Win32Constants.WS_CAPTION;
         bool hasThickFrame = (style & Win32Constants.WS_THICKFRAME) != 0;
         bool hasMaximizeBox = (style & Win32Constants.WS_MAXIMIZEBOX) != 0;
@@ -101,7 +105,11 @@ public static class WindowScanner
             IsPopup: isPopup,
             IsChildWindow: isChildWindow,
             Width: rect.Width,
-            Height: rect.Height);
+            Height: rect.Height,
+            IsLayered: isLayered,
+            IsNoActivate: isNoActivate,
+            IsTransparent: isTransparent,
+            HasAppWindow: hasAppWindow);
         return true;
     }
 

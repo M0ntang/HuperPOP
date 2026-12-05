@@ -33,7 +33,7 @@ public sealed record WindowRule(
 /// </summary>
 public sealed record HuperConfig
 {
-    public int ConfigVersion { get; init; } = 7;
+    public int ConfigVersion { get; init; } = 8;
     public int GapsIn { get; init; } = 0;
     public int GapsOut { get; init; } = 0;
     public double DefaultColumnWidthFraction { get; init; } = 0.5;
@@ -42,8 +42,8 @@ public sealed record HuperConfig
     public int ScrollMagnetThresholdPx { get; init; } = 140;
     public double ScrollMagnetStiffness { get; init; } = 420.0;
     public int ScrollMagnetDelayMs { get; init; } = 75;
-    public double SpringStiffness { get; init; } = 450.0;
-    public double SpringDamping { get; init; } = 44.0;
+    public double SpringStiffness { get; init; } = 780.0;
+    public double SpringDamping { get; init; } = 56.0;
     public double ScrollSpringStiffness { get; init; } = 130.0;
     public double ScrollSpringDamping { get; init; } = 22.8;
     public AnimationMode AnimationMode { get; init; } = AnimationMode.Spring;

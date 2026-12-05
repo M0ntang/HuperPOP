@@ -90,4 +90,25 @@ public sealed class SpringAnimatorTests
 
         Assert.True(fast.GetScroll(1).X > slow.GetScroll(1).X);
     }
+
+    [Fact]
+    public void SpringAnimator_SnapSizeOnlyAndSnapWindowSizeToTarget_KeepPositionSpringSmooth()
+    {
+        var animator = new SpringAnimator();
+        animator.SetWindowTarget(101, new RectPx(0, 0, 600, 500), immediate: true);
+        animator.SetWindowTarget(101, new RectPx(500, 0, 1200, 900), immediate: false, snapSizeOnly: true);
+
+        var rect = animator.GetWindowCurrentRect(101)!.Value;
+        Assert.Equal(0, rect.X);
+        Assert.Equal(1200, rect.Width);
+        Assert.Equal(900, rect.Height);
+        Assert.True(animator.IsAnimating);
+
+        animator.SetWindowTarget(101, new RectPx(900, 0, 1600, 1000), immediate: false);
+        animator.SnapWindowSizeToTarget(101);
+        var snapped = animator.GetWindowCurrentRect(101)!.Value;
+        Assert.Equal(1600, snapped.Width);
+        Assert.Equal(1000, snapped.Height);
+        Assert.Equal(0, snapped.X);
+    }
 }

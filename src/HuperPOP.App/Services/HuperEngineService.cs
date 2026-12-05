@@ -639,6 +639,7 @@ public sealed partial class HuperEngineService : IDisposable
                             {
                                 _workspace.UpdateFloatingRect(ev.Hwnd, r);
                             }
+                            EnsureFloatingWindowsTopMostLocked();
                             changed = true;
                         }
                     }
@@ -716,6 +717,20 @@ public sealed partial class HuperEngineService : IDisposable
                         _isOverlayVisible?.Invoke() == true)
                     {
                         return;
+                    }
+                    nint fg = User32.GetForegroundWindow();
+                    if (fg != 0)
+                    {
+                        nint fgRoot = User32.GetAncestor(fg, Win32Constants.GA_ROOT);
+                        if (fgRoot == 0) fgRoot = fg;
+                        if (!_workspace.ContainsWindow(fgRoot))
+                        {
+                            string fgClass = WindowScanner.GetWindowClassName(fgRoot);
+                            if (fgClass is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"))
+                            {
+                                return;
+                            }
+                        }
                     }
                     nint underCursor = User32.WindowFromPoint(new POINT { X = (int)cmd.DoubleX, Y = (int)cmd.DoubleY });
                     if (underCursor == 0)
@@ -1012,7 +1027,7 @@ public sealed partial class HuperEngineService : IDisposable
                 Thread.Sleep(8);
             }
             double now = sw.Elapsed.TotalSeconds;
-            double dt = Math.Clamp(now - lastSec, 0.001, 0.05);
+            double dt = Math.Clamp(now - lastSec, 0.001, 0.20);
             lastSec = now;
 
             lock (_sync)
@@ -1063,7 +1078,11 @@ public sealed partial class HuperEngineService : IDisposable
             }
             else
             {
-                _animator.SetWindowTarget(cmd.Hwnd, cmd.VisibleRect, immediate: instant);
+                _animator.SetWindowTarget(
+                    cmd.Hwnd,
+                    cmd.VisibleRect,
+                    immediate: instant,
+                    snapSizeOnly: !instant && _positioner.IsKnownSlowResizer(cmd.Hwnd));
             }
         }
 
@@ -1164,6 +1183,12 @@ public sealed partial class HuperEngineService : IDisposable
                 _minClampedHwnds.Remove(deniedHwnd);
                 reLayoutNeeded = true;
             }
+        }
+
+        foreach (nint slowHwnd in applyResult.SlowResizeHwnds)
+        {
+            _animator.SnapWindowSizeToTarget(slowHwnd);
+            reLayoutNeeded = true;
         }
 
         foreach (nint fixedHwnd in applyResult.UnresizableHwnds)

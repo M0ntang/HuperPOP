@@ -178,6 +178,7 @@ public static class Win32Constants
     public const uint SWP_HIDEWINDOW = 0x0080;
     public const uint SWP_NOCOPYBITS = 0x0100;
     public const uint SWP_NOOWNERZORDER = 0x0200;
+    public const uint SWP_NOSENDCHANGING = 0x0400;
     public const uint SWP_ASYNCWINDOWPOS = 0x4000;
 
     public const int SW_HIDE = 0;
