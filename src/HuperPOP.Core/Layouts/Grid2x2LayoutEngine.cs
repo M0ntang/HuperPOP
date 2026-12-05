@@ -53,6 +53,58 @@ public static class Grid2x2LayoutEngine
         return dedup;
     }
 
+    public static double ComputeScrollXToRevealWindow(
+        WorkspaceState ws,
+        nint hwnd,
+        RectPx viewport,
+        HuperConfig config)
+    {
+        var tiled = GetOrderedTiledWindows(ws);
+        int maxScroll = (int)Math.Round(ComputeMaxScrollX(ws, viewport, config));
+        if (tiled.Count <= 2 || maxScroll <= 0)
+        {
+            return Math.Clamp(ws.TargetScrollX, 0.0, maxScroll);
+        }
+
+        var columns = PartitionIntoGridColumns(tiled);
+        int colIdx = -1;
+        for (int c = 0; c < columns.Count; c++)
+        {
+            if (columns[c].Any(w => w.Hwnd == hwnd))
+            {
+                colIdx = c;
+                break;
+            }
+        }
+
+        if (colIdx < 0)
+        {
+            return Math.Clamp(ws.TargetScrollX, 0.0, maxScroll);
+        }
+
+        int colW1 = ScrollStripLayoutEngine.ComputeColumnWidthPx(0.5, viewport.Width, config.GapsIn);
+        int colW2 = Math.Max(220, viewport.Width - config.GapsIn - colW1);
+        int colLeft = 0;
+        for (int c = 0; c < colIdx; c++)
+        {
+            colLeft += ((c % 2 == 0) ? colW1 : colW2) + config.GapsIn;
+        }
+        int colWidth = (colIdx % 2 == 0) ? colW1 : colW2;
+        int colRight = colLeft + colWidth;
+
+        double target = ws.TargetScrollX;
+        if (colLeft < target)
+        {
+            target = colLeft;
+        }
+        else if (colRight > target + viewport.Width)
+        {
+            target = colRight - viewport.Width;
+        }
+
+        return Math.Clamp(target, 0.0, maxScroll);
+    }
+
     public static IReadOnlyList<WindowPlacementCommand> ComputePlacements(
         WorkspaceState ws,
         RectPx viewport,

@@ -74,9 +74,13 @@ public sealed class LowLevelInputService : IDisposable
     private const int VkUp = 0x26;
     private const int VkRight = 0x27;
     private const int VkDown = 0x28;
+    private const int VkBrowserBack = 0xA6;
+    private const int VkBrowserForward = 0xA7;
     private const int VkOemComma = 0xBC;
     private const int VkOemOpenBrackets = 0xDB;
     private const int VkOemCloseBrackets = 0xDD;
+    private const uint AltGrScanCode = 0x21D;
+    private const nuint SelfInjectedExtraInfo = 0x48504F50;
 
     private readonly LowLevelHookProc _kbdProc;
     private readonly LowLevelHookProc _mouseProc;
@@ -95,7 +99,9 @@ public sealed class LowLevelInputService : IDisposable
     private bool _swallowNextSpaceUp;
     private bool _ctrlShiftConsumedByCombo;
     private bool _altConsumedByCombo;
-    private bool _swallowNextXButtonUp;
+    private bool _altShiftConsumedByCombo;
+    private bool _lastLCtrlWasAltGr;
+    private ushort _swallowXButtonUpMask;
     private DragMode? _activeDrag;
     private POINT _lastDragPoint;
     private long _lastHoverTickMs;
@@ -170,15 +176,47 @@ public sealed class LowLevelInputService : IDisposable
 
     private void Enqueue(InputCommand cmd) => _dispatchChannel.Writer.TryWrite(cmd);
 
+    private static void InjectModifierSuppressionKey()
+    {
+        User32.keybd_event(0xFF, 0, 0, SelfInjectedExtraInfo);
+        User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, SelfInjectedExtraInfo);
+    }
+
+    private void MarkAltComboConsumed(bool withShift)
+    {
+        _altConsumedByCombo = true;
+        if (withShift)
+        {
+            _altShiftConsumedByCombo = true;
+        }
+        InjectModifierSuppressionKey();
+    }
+
     private static bool IsAltPressed() =>
         (User32.GetAsyncKeyState(VkMenu) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkLMenu) & 0x8000) != 0 ||
         (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0;
 
-    private static bool IsCtrlPressed() =>
-        (User32.GetAsyncKeyState(VkControl) & 0x8000) != 0 ||
-        (User32.GetAsyncKeyState(VkLControl) & 0x8000) != 0 ||
-        (User32.GetAsyncKeyState(VkRControl) & 0x8000) != 0;
+    private bool IsCtrlPressed()
+    {
+        if ((User32.GetAsyncKeyState(VkRControl) & 0x8000) != 0)
+        {
+            return true;
+        }
+
+        bool ignoreAltGrLCtrl =
+            _lastLCtrlWasAltGr &&
+            (User32.GetAsyncKeyState(VkRMenu) & 0x8000) != 0 &&
+            (User32.GetAsyncKeyState(VkRControl) & 0x8000) == 0;
+
+        if (ignoreAltGrLCtrl)
+        {
+            return false;
+        }
+
+        return (User32.GetAsyncKeyState(VkLControl) & 0x8000) != 0 ||
+               (User32.GetAsyncKeyState(VkControl) & 0x8000) != 0;
+    }
 
     private static bool IsShiftPressed() =>
         (User32.GetAsyncKeyState(VkShift) & 0x8000) != 0 ||
@@ -197,7 +235,7 @@ public sealed class LowLevelInputService : IDisposable
         }
 
         var kb = Marshal.PtrToStructure<KBDLLHOOKSTRUCT>(lParam);
-        if ((kb.flags & Win32Constants.LLKHF_INJECTED) != 0)
+        if (kb.vkCode == 0xFF || kb.dwExtraInfo == SelfInjectedExtraInfo)
         {
             return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
@@ -206,6 +244,32 @@ public sealed class LowLevelInputService : IDisposable
         bool isKeyDown = msg == Win32Constants.WM_KEYDOWN || msg == Win32Constants.WM_SYSKEYDOWN;
         bool isKeyUp = msg == Win32Constants.WM_KEYUP || msg == Win32Constants.WM_SYSKEYUP;
         int vk = (int)kb.vkCode;
+
+        if (vk == VkLControl)
+        {
+            _lastLCtrlWasAltGr = isKeyDown && kb.scanCode == AltGrScanCode;
+        }
+
+        if ((kb.flags & Win32Constants.LLKHF_INJECTED) != 0)
+        {
+            if (isKeyDown &&
+                (vk == VkBrowserBack || vk == VkBrowserForward) &&
+                IsAltPressed() &&
+                !IsCtrlPressed() &&
+                !IsWinPressed())
+            {
+                bool injectedShift = IsShiftPressed();
+                var injectedCmd = ResolveAltKeyCombo(vk, injectedShift);
+                if (injectedCmd is not null)
+                {
+                    MarkAltComboConsumed(withShift: injectedShift);
+                    Enqueue(injectedCmd);
+                    return 1;
+                }
+            }
+
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
 
         if (isKeyUp && vk == VkSpace)
         {
@@ -219,22 +283,31 @@ public sealed class LowLevelInputService : IDisposable
 
         if (isKeyUp && (vk == VkLMenu || vk == VkRMenu || vk == VkMenu))
         {
-            if (_altConsumedByCombo)
+            if (_altConsumedByCombo || _altShiftConsumedByCombo)
             {
                 _altConsumedByCombo = false;
-                User32.keybd_event(0xFF, 0, 0, 0);
-                User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, 0);
+                _altShiftConsumedByCombo = false;
+                InjectModifierSuppressionKey();
+            }
+            return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
+        }
+
+        if (isKeyUp && (vk == VkLShift || vk == VkRShift || vk == VkShift))
+        {
+            if (_ctrlShiftConsumedByCombo || _altShiftConsumedByCombo)
+            {
+                _ctrlShiftConsumedByCombo = false;
+                _altShiftConsumedByCombo = false;
+                InjectModifierSuppressionKey();
             }
             return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
 
         if (isKeyUp && _ctrlShiftConsumedByCombo &&
-            (vk == VkLControl || vk == VkRControl || vk == VkControl ||
-             vk == VkLShift || vk == VkRShift || vk == VkShift))
+            (vk == VkLControl || vk == VkRControl || vk == VkControl))
         {
             _ctrlShiftConsumedByCombo = false;
-            User32.keybd_event(0xFF, 0, 0, 0);
-            User32.keybd_event(0xFF, 0, Win32Constants.KEYEVENTF_KEYUP, 0);
+            InjectModifierSuppressionKey();
             return User32.CallNextHookEx(_kbdHook, nCode, wParam, lParam);
         }
 
@@ -255,7 +328,7 @@ public sealed class LowLevelInputService : IDisposable
                 _floatSpaceHeld = true;
                 _swallowNextSpaceUp = true;
                 if (ctrl && shift) _ctrlShiftConsumedByCombo = true;
-                if (alt) _altConsumedByCombo = true;
+                if (alt) MarkAltComboConsumed(withShift: shift);
                 Enqueue(new InputCommand(InputCommandKind.ToggleFloating));
             }
             return 1;
@@ -264,7 +337,7 @@ public sealed class LowLevelInputService : IDisposable
         // Ctrl + Alt + 1..4 -> Column count (1..3) or 2x2 Grid (4)
         if (ctrl && alt && !shift && vk >= '1' && vk <= '4')
         {
-            _altConsumedByCombo = true;
+            MarkAltComboConsumed(withShift: false);
             Enqueue(new InputCommand(InputCommandKind.SetColumnPreset, IntArg: vk - '0'));
             return 1;
         }
@@ -277,7 +350,7 @@ public sealed class LowLevelInputService : IDisposable
         InputCommand? cmd = ResolveAltKeyCombo(vk, shift);
         if (cmd is not null)
         {
-            _altConsumedByCombo = true;
+            MarkAltComboConsumed(withShift: shift);
             Enqueue(cmd);
             return 1;
         }
@@ -294,27 +367,32 @@ public sealed class LowLevelInputService : IDisposable
 
         var ms = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
         uint msg = (uint)wParam;
-        bool altOnly = IsAltPressed() && !IsCtrlPressed() && !IsWinPressed();
+        bool alt = IsAltPressed();
+        bool ctrl = IsCtrlPressed();
+        bool shift = IsShiftPressed();
+        bool win = IsWinPressed();
+        bool altOnly = alt && !ctrl && !win;
 
-        // Alt + Mouse Back/Forward (XBUTTON1 / XBUTTON2) -> Focus Left/Right (with Shift: Move Window Left/Right)
-        if (msg == Win32Constants.WM_XBUTTONDOWN && altOnly)
+        // Alt + Mouse Back/Forward (XBUTTON1 / XBUTTON2) -> identical to Alt + Left/Right (+ Shift: Move Window Left/Right)
+        if (msg == Win32Constants.WM_XBUTTONDOWN || msg == Win32Constants.WM_XBUTTONDBLCLK)
         {
             ushort xbtn = (ushort)((ms.mouseData >> 16) & 0xFFFF);
-            if (xbtn == Win32Constants.XBUTTON1 || xbtn == Win32Constants.XBUTTON2)
+            var xCmd = ResolveMouseXButtonCombo(xbtn, alt, ctrl, shift, win);
+            if (xCmd is not null)
             {
-                _altConsumedByCombo = true;
-                _swallowNextXButtonUp = true;
-                var dir = xbtn == Win32Constants.XBUTTON1 ? Direction.Left : Direction.Right;
-                Enqueue(new InputCommand(
-                    IsShiftPressed() ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection,
-                    Direction: dir));
+                _swallowXButtonUpMask |= (ushort)(xbtn & (Win32Constants.XBUTTON1 | Win32Constants.XBUTTON2));
+                MarkAltComboConsumed(withShift: shift);
+                Enqueue(xCmd);
                 return 1;
             }
         }
-        if (msg == Win32Constants.WM_XBUTTONUP && _swallowNextXButtonUp)
+        if (msg == Win32Constants.WM_XBUTTONUP)
         {
-            _swallowNextXButtonUp = false;
-            return 1;
+            ushort xbtn = (ushort)((ms.mouseData >> 16) & 0xFFFF);
+            if (TryConsumeSwallowedXButtonUp(ref _swallowXButtonUpMask, xbtn))
+            {
+                return 1;
+            }
         }
 
         if ((msg == Win32Constants.WM_MOUSEWHEEL || msg == Win32Constants.WM_MOUSEHWHEEL) && altOnly)
@@ -323,9 +401,9 @@ public sealed class LowLevelInputService : IDisposable
             double notches = msg == Win32Constants.WM_MOUSEWHEEL
                 ? -wheelDelta / 120.0
                 : wheelDelta / 120.0;
-            _altConsumedByCombo = true;
+            MarkAltComboConsumed(withShift: shift);
 
-            if (msg == Win32Constants.WM_MOUSEWHEEL && IsShiftPressed())
+            if (msg == Win32Constants.WM_MOUSEWHEEL && shift)
             {
                 Enqueue(new InputCommand(InputCommandKind.PanCanvas, DoubleX: 0, DoubleY: notches * _getWheelStepPx()));
             }
@@ -346,7 +424,7 @@ public sealed class LowLevelInputService : IDisposable
                 _ => DragMode.Pan2D
             };
             _lastDragPoint = ms.pt;
-            _altConsumedByCombo = true;
+            MarkAltComboConsumed(withShift: shift);
             Enqueue(new InputCommand(InputCommandKind.DragBegin, DoubleX: ms.pt.X, DoubleY: ms.pt.Y, DragMode: _activeDrag.Value));
             return 1;
         }
@@ -372,7 +450,7 @@ public sealed class LowLevelInputService : IDisposable
                 return 1;
             }
         }
-        else if (msg == Win32Constants.WM_MOUSEMOVE && !IsAltPressed())
+        else if (msg == Win32Constants.WM_MOUSEMOVE && !alt)
         {
             long now = Environment.TickCount64;
             if (now - _lastHoverTickMs >= 35)
@@ -385,7 +463,45 @@ public sealed class LowLevelInputService : IDisposable
         return User32.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
-    private static InputCommand? ResolveAltKeyCombo(int vk, bool shift)
+    public static InputCommand? ResolveMouseXButtonCombo(ushort xButtonMask, bool alt, bool ctrl, bool shift, bool win)
+    {
+        if (!alt || ctrl || win)
+        {
+            return null;
+        }
+
+        if ((xButtonMask & Win32Constants.XBUTTON1) != 0)
+        {
+            return ResolveAltKeyCombo(VkLeft, shift);
+        }
+
+        if ((xButtonMask & Win32Constants.XBUTTON2) != 0)
+        {
+            return ResolveAltKeyCombo(VkRight, shift);
+        }
+
+        return null;
+    }
+
+    public static bool TryConsumeSwallowedXButtonUp(ref ushort swallowMask, ushort xButtonMask)
+    {
+        ushort matched = (ushort)(swallowMask & xButtonMask);
+        if (matched != 0)
+        {
+            swallowMask = (ushort)(swallowMask & ~matched);
+            return true;
+        }
+
+        if (xButtonMask == 0 && swallowMask != 0)
+        {
+            swallowMask = 0;
+            return true;
+        }
+
+        return false;
+    }
+
+    public static InputCommand? ResolveAltKeyCombo(int vk, bool shift)
     {
         if (vk >= '1' && vk <= '9')
         {
@@ -406,8 +522,8 @@ public sealed class LowLevelInputService : IDisposable
             'I' => new InputCommand(InputCommandKind.SetInfiniteCanvasLayout),
             'C' => new InputCommand(InputCommandKind.CenterColumn),
             VkOemOpenBrackets or VkOemCloseBrackets => new InputCommand(InputCommandKind.ConsumeOrExpelRight),
-            VkLeft or 'H' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Left),
-            VkRight or 'L' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Right),
+            VkLeft or VkBrowserBack or 'H' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Left),
+            VkRight or VkBrowserForward or 'L' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Right),
             VkUp or 'K' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Up),
             VkDown or 'J' => new InputCommand(shift ? InputCommandKind.MoveWindowDirection : InputCommandKind.FocusDirection, Direction: Direction.Down),
             _ => null

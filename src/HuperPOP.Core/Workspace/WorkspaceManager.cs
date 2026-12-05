@@ -568,63 +568,119 @@ public sealed class WorkspaceManager
     public nint? FocusDirection(Direction direction)
     {
         var ws = ActiveWorkspace;
-        if (ws.FocusedHwnd is not nint focused || !TryFindColumnIndex(ws, focused, out int colIdx, out int rowIdx))
+        var activeCols = ScrollStripLayoutEngine.GetActiveColumns(ws);
+        if (activeCols.Count == 0)
         {
             ws.FocusedHwnd = ws.Windows.Keys.FirstOrDefault();
             return ws.FocusedHwnd;
         }
 
-        if (direction == Direction.Left && colIdx > 0)
+        if (ws.FocusedHwnd is not nint focused ||
+            !TryFindActiveColumnRowIndex(activeCols, focused, out int activeIdx, out int rowIdx))
         {
-            var prev = ws.Columns[colIdx - 1].WindowHandles;
+            ws.FocusedHwnd = direction == Direction.Left
+                ? activeCols[^1].TiledHandles[0]
+                : activeCols[0].TiledHandles[0];
+            EnsureFocusedVisibleInStrip(ws);
+            return ws.FocusedHwnd;
+        }
+
+        if (direction == Direction.Left && activeIdx > 0)
+        {
+            var prev = activeCols[activeIdx - 1].TiledHandles;
             ws.FocusedHwnd = prev[Math.Min(rowIdx, prev.Count - 1)];
         }
-        else if (direction == Direction.Right && colIdx + 1 < ws.Columns.Count)
+        else if (direction == Direction.Right && activeIdx + 1 < activeCols.Count)
         {
-            var next = ws.Columns[colIdx + 1].WindowHandles;
+            var next = activeCols[activeIdx + 1].TiledHandles;
             ws.FocusedHwnd = next[Math.Min(rowIdx, next.Count - 1)];
         }
         else if (direction == Direction.Up && rowIdx > 0)
         {
-            ws.FocusedHwnd = ws.Columns[colIdx].WindowHandles[rowIdx - 1];
+            ws.FocusedHwnd = activeCols[activeIdx].TiledHandles[rowIdx - 1];
         }
-        else if (direction == Direction.Down && rowIdx + 1 < ws.Columns[colIdx].WindowHandles.Count)
+        else if (direction == Direction.Down && rowIdx + 1 < activeCols[activeIdx].TiledHandles.Count)
         {
-            ws.FocusedHwnd = ws.Columns[colIdx].WindowHandles[rowIdx + 1];
+            ws.FocusedHwnd = activeCols[activeIdx].TiledHandles[rowIdx + 1];
         }
 
         EnsureFocusedVisibleInStrip(ws);
         return ws.FocusedHwnd;
     }
 
-    public void MoveWindowDirection(Direction direction)
+    public bool MoveWindowDirection(Direction direction)
     {
         var ws = ActiveWorkspace;
-        if (ws.FocusedHwnd is not nint focused || !TryFindColumnIndex(ws, focused, out int colIdx, out int rowIdx))
+        if (ws.FocusedHwnd is not nint focused)
         {
-            return;
+            return false;
         }
 
-        if (direction == Direction.Left && colIdx > 0)
+        if (ws.LayoutKind == WorkspaceLayoutKind.InfiniteCanvas2D &&
+            ws.Windows.TryGetValue(focused, out var canvasWin) &&
+            canvasWin.Mode == WindowMode.Tiled &&
+            canvasWin.CanvasWorldRect is { } cr)
         {
-            (ws.Columns[colIdx - 1], ws.Columns[colIdx]) = (ws.Columns[colIdx], ws.Columns[colIdx - 1]);
+            int step = Math.Max(80, Config.WheelScrollStepPx);
+            var (dx, dy) = direction switch
+            {
+                Direction.Left => (-step, 0),
+                Direction.Right => (step, 0),
+                Direction.Up => (0, -step),
+                _ => (0, step)
+            };
+            canvasWin.CanvasWorldRect = new RectPx(cr.X + dx, cr.Y + dy, cr.Width, cr.Height);
+            return true;
         }
-        else if (direction == Direction.Right && colIdx + 1 < ws.Columns.Count)
+
+        var activeCols = ScrollStripLayoutEngine.GetActiveColumns(ws);
+        if (!TryFindActiveColumnRowIndex(activeCols, focused, out int activeIdx, out int rowIdx))
         {
-            (ws.Columns[colIdx], ws.Columns[colIdx + 1]) = (ws.Columns[colIdx + 1], ws.Columns[colIdx]);
+            return false;
+        }
+
+        bool moved = false;
+        if (direction == Direction.Left && activeIdx > 0)
+        {
+            int srcA = activeCols[activeIdx - 1].SourceIndex;
+            int srcB = activeCols[activeIdx].SourceIndex;
+            (ws.Columns[srcA], ws.Columns[srcB]) = (ws.Columns[srcB], ws.Columns[srcA]);
+            moved = true;
+        }
+        else if (direction == Direction.Right && activeIdx + 1 < activeCols.Count)
+        {
+            int srcA = activeCols[activeIdx].SourceIndex;
+            int srcB = activeCols[activeIdx + 1].SourceIndex;
+            (ws.Columns[srcA], ws.Columns[srcB]) = (ws.Columns[srcB], ws.Columns[srcA]);
+            moved = true;
         }
         else if (direction == Direction.Up && rowIdx > 0)
         {
-            var list = ws.Columns[colIdx].WindowHandles;
-            (list[rowIdx - 1], list[rowIdx]) = (list[rowIdx], list[rowIdx - 1]);
+            var handles = ws.Columns[activeCols[activeIdx].SourceIndex].WindowHandles;
+            nint targetHwnd = activeCols[activeIdx].TiledHandles[rowIdx - 1];
+            int idxCur = handles.IndexOf(focused);
+            int idxTarget = handles.IndexOf(targetHwnd);
+            if (idxCur >= 0 && idxTarget >= 0)
+            {
+                (handles[idxTarget], handles[idxCur]) = (handles[idxCur], handles[idxTarget]);
+                moved = true;
+            }
         }
-        else if (direction == Direction.Down && rowIdx + 1 < ws.Columns[colIdx].WindowHandles.Count)
+        else if (direction == Direction.Down && rowIdx + 1 < activeCols[activeIdx].TiledHandles.Count)
         {
-            var list = ws.Columns[colIdx].WindowHandles;
-            (list[rowIdx], list[rowIdx + 1]) = (list[rowIdx + 1], list[rowIdx]);
+            var handles = ws.Columns[activeCols[activeIdx].SourceIndex].WindowHandles;
+            nint targetHwnd = activeCols[activeIdx].TiledHandles[rowIdx + 1];
+            int idxCur = handles.IndexOf(focused);
+            int idxTarget = handles.IndexOf(targetHwnd);
+            if (idxCur >= 0 && idxTarget >= 0)
+            {
+                (handles[idxCur], handles[idxTarget]) = (handles[idxTarget], handles[idxCur]);
+                moved = true;
+            }
         }
 
         EnsureFocusedVisibleInStrip(ws);
+        return moved;
     }
 
     public bool SwapWindows(nint hwndA, nint hwndB)
@@ -1250,7 +1306,19 @@ public sealed class WorkspaceManager
 
     private void EnsureFocusedVisibleInStrip(WorkspaceState ws)
     {
-        if (ws.LayoutKind != WorkspaceLayoutKind.ScrollStrip || ws.FocusedHwnd is not nint focused)
+        if (ws.FocusedHwnd is not nint focused)
+        {
+            return;
+        }
+
+        if (ws.LayoutKind == WorkspaceLayoutKind.Grid2x2)
+        {
+            ws.TargetScrollX = Grid2x2LayoutEngine.ComputeScrollXToRevealWindow(
+                ws, focused, GetUsableViewport(), Config);
+            return;
+        }
+
+        if (ws.LayoutKind != WorkspaceLayoutKind.ScrollStrip)
         {
             return;
         }
@@ -1397,6 +1465,30 @@ public sealed class WorkspaceManager
             }
         }
 
+        return false;
+    }
+
+    private static bool TryFindActiveColumnRowIndex(
+        IReadOnlyList<ScrollStripLayoutEngine.ActiveStripColumn> activeCols,
+        nint hwnd,
+        out int activeIdx,
+        out int rowIdx)
+    {
+        for (int i = 0; i < activeCols.Count; i++)
+        {
+            var handles = activeCols[i].TiledHandles;
+            for (int r = 0; r < handles.Count; r++)
+            {
+                if (handles[r] == hwnd)
+                {
+                    activeIdx = i;
+                    rowIdx = r;
+                    return true;
+                }
+            }
+        }
+        activeIdx = -1;
+        rowIdx = -1;
         return false;
     }
 

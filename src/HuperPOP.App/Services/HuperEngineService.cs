@@ -67,6 +67,7 @@ public sealed partial class HuperEngineService : IDisposable
     private long _lastProgrammaticFocusTickMs;
     private long _lastWheelScrollTickMs;
     private long _lastScrollEndTickMs;
+    private long _suppressHoverUntilTickMs;
     private volatile bool _pendingSoftMagnetSnap;
     private volatile bool _magnetPullActive;
     private volatile bool _pendingScrollSettleVerify;
@@ -710,6 +711,7 @@ public sealed partial class HuperEngineService : IDisposable
                     break;
                 case InputCommandKind.HoverPoint:
                     if (!Config.EnableFocusFollowsMouse ||
+                        Environment.TickCount64 < _suppressHoverUntilTickMs ||
                         _nativeResizeHwnd != 0 ||
                         _dragHwnd != 0 ||
                         _animator.IsAnimating ||
@@ -766,10 +768,35 @@ public sealed partial class HuperEngineService : IDisposable
                     _workspace.PanCanvas(cmd.DoubleX, cmd.DoubleY);
                     break;
                 case InputCommandKind.FocusDirection:
+                    if (ResolveActiveManagedHwndLocked() is nint focusActive &&
+                        _workspace.ActiveWorkspace.Windows.ContainsKey(focusActive) &&
+                        _workspace.GetFocusedHwnd() != focusActive)
+                    {
+                        _workspace.SetFocus(focusActive, ensureScroll: false);
+                    }
                     focusToBringFront = _workspace.FocusDirection(cmd.Direction);
+                    if (focusToBringFront is nint nf && nf != 0)
+                    {
+                        ApplyFocusStylingLocked(nf);
+                        _suppressHoverUntilTickMs = Environment.TickCount64 + 260;
+                    }
                     break;
                 case InputCommandKind.MoveWindowDirection:
-                    _workspace.MoveWindowDirection(cmd.Direction);
+                    if (ResolveActiveManagedHwndLocked() is nint moveActive &&
+                        _workspace.ActiveWorkspace.Windows.TryGetValue(moveActive, out var moveWin) &&
+                        moveWin.Mode == WindowMode.Tiled &&
+                        _workspace.GetFocusedHwnd() != moveActive)
+                    {
+                        _workspace.SetFocus(moveActive, ensureScroll: false);
+                    }
+                    if (_workspace.MoveWindowDirection(cmd.Direction) &&
+                        _workspace.GetFocusedHwnd() is nint mf &&
+                        mf != 0)
+                    {
+                        focusToBringFront = mf;
+                        ApplyFocusStylingLocked(mf);
+                        _suppressHoverUntilTickMs = Environment.TickCount64 + 280;
+                    }
                     break;
                 case InputCommandKind.ConsumeOrExpelRight:
                     _workspace.ConsumeOrExpelRight();

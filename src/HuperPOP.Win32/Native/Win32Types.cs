@@ -144,6 +144,7 @@ public static class Win32Constants
     public const uint WM_MOUSEWHEEL = 0x020A;
     public const uint WM_XBUTTONDOWN = 0x020B;
     public const uint WM_XBUTTONUP = 0x020C;
+    public const uint WM_XBUTTONDBLCLK = 0x020D;
     public const uint WM_MOUSEHWHEEL = 0x020E;
 
     public const ushort XBUTTON1 = 1;

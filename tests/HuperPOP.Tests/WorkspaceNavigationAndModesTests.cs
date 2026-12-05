@@ -116,4 +116,75 @@ public sealed class WorkspaceNavigationAndModesTests
         Assert.Single(mgr.GetWorkspace(1).Columns);
         Assert.Equal((nint)2, mgr.GetWorkspace(1).FocusedHwnd);
     }
+
+    [Fact]
+    public void FocusDirection_RecoversFromFloatingFocusToActiveTiledColumn()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "B", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "Float", "App", WindowMode.Floating, FrameInsets.Zero);
+
+        mgr.SetFocus(3);
+        Assert.Equal((nint)3, mgr.GetWorkspace(1).FocusedHwnd);
+
+        var nextRight = mgr.FocusDirection(Direction.Right);
+        Assert.Equal((nint)1, nextRight);
+
+        mgr.SetFocus(3);
+        var nextLeft = mgr.FocusDirection(Direction.Left);
+        Assert.Equal((nint)2, nextLeft);
+    }
+
+    [Fact]
+    public void MoveWindowDirection_SkipsFullscreenColumns_PreservesFocusAndScrollsStripAndGrid2x2()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig(), WorkArea, MonitorBounds);
+        mgr.AdoptWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(2, "FS", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(3, "C", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(4, "D", "App", WindowMode.Tiled, FrameInsets.Zero);
+
+        mgr.SetFocus(2);
+        mgr.ToggleFullscreen();
+        Assert.Equal(WindowMode.Fullscreen, mgr.GetWorkspace(1).Windows[2].Mode);
+
+        mgr.SetFocus(1);
+        Assert.False(mgr.MoveWindowDirection(Direction.Left));
+        Assert.True(mgr.MoveWindowDirection(Direction.Right));
+        Assert.True(mgr.MoveWindowDirection(Direction.Right));
+        Assert.Equal((nint)1, mgr.GetWorkspace(1).FocusedHwnd);
+
+        var cols = mgr.GetWorkspace(1).Columns;
+        Assert.Equal((nint)3, cols[0].WindowHandles[0]);
+        Assert.Equal((nint)2, cols[1].WindowHandles[0]);
+        Assert.Equal((nint)4, cols[2].WindowHandles[0]);
+        Assert.Equal((nint)1, cols[3].WindowHandles[0]);
+        Assert.True(mgr.GetWorkspace(1).TargetScrollX > 0);
+
+        mgr.AdoptWindow(5, "E", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.AdoptWindow(6, "F", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.ApplyColumnPreset(4);
+        mgr.SetFocus(3);
+        mgr.GetWorkspace(1).TargetScrollX = 900;
+        Assert.True(mgr.MoveWindowDirection(Direction.Right));
+        Assert.True(mgr.GetWorkspace(1).TargetScrollX < 900);
+    }
+
+    [Fact]
+    public void MoveWindowDirection_InInfiniteCanvas2D_NudgesCanvasWorldRect()
+    {
+        var mgr = new WorkspaceManager(new HuperConfig { WheelScrollStepPx = 120 }, WorkArea, MonitorBounds);
+        mgr.SetLayoutMode(WorkspaceLayoutKind.InfiniteCanvas2D);
+        mgr.AdoptWindow(1, "A", "App", WindowMode.Tiled, FrameInsets.Zero);
+        mgr.SetFocus(1);
+
+        var before = mgr.GetWorkspace(1).Windows[1].CanvasWorldRect!.Value;
+        Assert.True(mgr.MoveWindowDirection(Direction.Right));
+        Assert.True(mgr.MoveWindowDirection(Direction.Down));
+        var after = mgr.GetWorkspace(1).Windows[1].CanvasWorldRect!.Value;
+
+        Assert.Equal(before.X + 120, after.X);
+        Assert.Equal(before.Y + 120, after.Y);
+    }
 }
